@@ -1,0 +1,27 @@
+{
+  "name": "shield-vpn",
+  "version": "1.0.0",
+  "description": "Shield VPN - multi-protocol VPN/proxy client for Windows",
+  "main": "src/main.js",
+  "author": "Shield VPN",
+  "scripts": {
+    "start": "electron .",
+    "cores": "powershell -ExecutionPolicy Bypass -File scripts/fetch-cores.ps1",
+    "dist": "electron-builder --win nsis portable --publish never"
+  },
+  "devDependencies": {
+    "electron": "^31.7.7",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "app.shieldvpn.client",
+    "productName": "Shield VPN",
+    "files": ["src/**/*", "assets/**/*", "package.json"],
+    "extraResources": [{ "from": "cores", "to": "cores" }],
+    "win": {
+      "target": ["nsis", "portable"],
+      "requestedExecutionLevel": "requireAdministrator"
+    },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "perMachine": true }
+  }
+}

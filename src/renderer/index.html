@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:">
+<title>Shield VPN</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-state="idle">
+<div class="app">
+  <header class="top">
+    <div class="brand"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 2l8 3v6c0 5-3.4 9.3-8 11-4.6-1.7-8-6-8-11V5l8-3z" fill="currentColor"/></svg><span>Shield</span></div>
+    <div class="tools"><button id="lang" class="ghost"></button><button id="openSettings" class="ghost" data-i="settings"></button></div>
+  </header>
+  <main>
+    <section class="panel">
+      <div class="ring">
+        <svg viewBox="0 0 24 24" width="54" height="54" aria-hidden="true"><path d="M12 2l8 3v6c0 5-3.4 9.3-8 11-4.6-1.7-8-6-8-11V5l8-3z" fill="currentColor"/></svg>
+        <span id="stateText"></span>
+      </div>
+      <div class="who" id="who"></div>
+      <div class="seg" id="seg"><button data-mode="proxy" data-i="modeProxy"></button><button data-mode="tun" data-i="modeTun"></button></div>
+      <p class="hint" id="modeHint"></p>
+      <button id="main" class="primary"></button>
+      <p class="msg" id="msg" role="status"></p>
+    </section>
+    <section class="list">
+      <div class="listHead"><h2 data-i="servers"></h2><div class="row"><button id="pingAll" class="ghost" data-i="testAll"></button><button id="add" class="solid" data-i="add"></button></div></div>
+      <ul id="nodes"></ul>
+      <div id="empty" class="empty"><b data-i="emptyTitle"></b><span data-i="emptyBody"></span><button id="addBig" class="solid" data-i="add"></button></div>
+    </section>
+  </main>
+</div>
+<div id="toast" class="toast" hidden></div>
+
+<dialog id="dlgAdd">
+  <h3 data-i="addTitle"></h3>
+  <div class="seg tabs" id="addTabs"><button data-tab="link" class="on" data-i="tabLink"></button><button data-tab="manual" data-i="tabManual"></button></div>
+  <div id="paneLink">
+    <textarea id="addText" rows="6" dir="ltr" data-p="addPlaceholder" placeholder=""></textarea>
+    <div class="row end"><button id="addGo" class="solid" data-i="addBtn"></button></div>
+    <hr>
+    <button id="addFile" class="ghost wide" data-i="importFile"></button>
+    <div class="row"><input id="subUrl" type="text" dir="ltr" data-p="subPlaceholder" placeholder=""><button id="subGo" class="ghost" data-i="subBtn"></button></div>
+  </div>
+  <div id="paneManual" hidden>
+    <label class="fld"><span data-i="protocol"></span>
+      <select id="mProto" dir="ltr"><option>vless</option><option>vmess</option><option>trojan</option><option>ssh</option><option>wireguard</option><option>openvpn</option></select></label>
+    <div id="mFields"></div>
+    <div class="row end"><button id="mSave" class="solid" data-i="saveServer"></button></div>
+  </div>
+  <div class="row end"><button class="ghost" data-close data-i="close"></button></div>
+</dialog>
+
+<dialog id="dlgCred">
+  <h3 data-i="credTitle"></h3>
+  <label class="fld"><span data-i="user"></span><input id="cUser" type="text" dir="ltr" autocomplete="off"></label>
+  <label class="fld"><span data-i="pass"></span><input id="cPass" type="password" dir="ltr" autocomplete="off"></label>
+  <div class="row end"><button class="ghost" data-close data-i="close"></button><button id="credSave" class="solid" data-i="save"></button></div>
+</dialog>
+
+<dialog id="dlgSet">
+  <h3 data-i="settings"></h3>
+  <label class="fld"><span data-i="port"></span><input id="sPort" type="number" min="1024" max="65535" dir="ltr"></label>
+  <label class="fld"><span data-i="dns"></span><select id="sDns" dir="ltr"><option>1.1.1.1</option><option>8.8.8.8</option><option>9.9.9.9</option><option>94.140.14.14</option></select></label>
+  <label class="chk"><input id="sKs" type="checkbox"><span><b data-i="killSwitch"></b><small data-i="killSwitchHint"></small></span></label>
+  <label class="chk"><input id="sLan" type="checkbox"><span><b data-i="bypassLan"></b></span></label>
+  <div class="fld"><span data-i="restoreHint"></span><button id="restore" class="ghost" data-i="restore"></button></div>
+  <div class="fld"><span data-i="logs"></span><pre id="logBox" dir="ltr"></pre></div>
+  <div class="row end"><button class="ghost" data-close data-i="close"></button></div>
+</dialog>
+<script src="i18n.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
