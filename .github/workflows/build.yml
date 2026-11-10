@@ -3,6 +3,8 @@ on:
   workflow_dispatch:
   push:
     tags: ['v*']
+permissions:
+  contents: write
 jobs:
   win:
     runs-on: windows-latest
@@ -19,3 +21,9 @@ jobs:
         run: npx electron-builder --win nsis portable --publish never
       - uses: actions/upload-artifact@v4
         with: { name: ShieldVPN, path: dist/*.exe }
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Shield VPN build ${{ github.run_number }}
+          files: dist/*.exe
