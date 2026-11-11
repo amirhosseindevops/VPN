@@ -1,11 +1,13 @@
-# Shield VPN (شیلد)
+# Parvaz (پرواز)
 
 کلاینت ویندوزی چندپروتکلی با رابط فارسی/انگلیسی. هسته: **sing-box** (همان چیزی که nekoray استفاده می‌کند) + **OpenVPN**.
 
 | پروتکل | هسته |
 |---|---|
 | VLESS (از جمله Reality)، VMess، Trojan، SSH، WireGuard | sing-box |
+| Shadowsocks، SOCKS5، HTTP/HTTPS، Hysteria، Hysteria2، TUIC، AnyTLS، Relay (زنجیره سرورها) | sing-box |
 | OpenVPN | `openvpn.exe` رسمی (باید نصب باشد) |
+| IKEv2، L2TP/IPsec، SSTP، PPTP | کلاینت VPN داخلی ویندوز |
 
 دو حالت: **پروکسی** (پروکسی سیستم روی `127.0.0.1:2080`) و **تونل کامل** (TUN؛ کل ترافیک سیستم).
 
@@ -50,3 +52,10 @@ npm run dist      # خروجی در ./dist
 - sing-box روی نسخه 1.12.x قفل شده؛ فرمت کانفیگ در نسخه‌های بعدی تغییر می‌کند.
 - SSH فقط با لینک `ssh://user:pass@host:port` (رمز عبور). کلید خصوصی هنوز پشتیبانی نمی‌شود.
 - فونت وزیرمتن اختیاری است: فایل `Vazirmatn.woff2` را در `assets/` بگذارید.
+
+## نسخه ۲
+- داشبورد: سرعت لحظه‌ای، نمودار، مصرف این نشست، امروز و مجموع (فقط پروتکل‌های sing-box).
+- اشتراک شبکه محلی: در تنظیمات روشن کنید؛ دستگاه‌های دیگر با `IP:2081` (HTTP/SOCKS5، با رمز اختیاری) وصل می‌شوند. قانون فایروال فقط برای شبکه‌های Private/Domain ساخته می‌شود.
+- L2TP/IPsec پشت NAT ممکن است به یک تنظیم رجیستری ویندوز (`AssumeUDPEncapsulationContextOnSendRule=2`) و ری‌استارت نیاز داشته باشد.
+- پروتکل‌های ویندوزی (IKEv2/L2TP/SSTP/PPTP) کیل‌سوئیچ و ضدنشت DNS قوی sing-box را ندارند.
+- شامل نیست: ShadowsocksR، snell، mieru، brook، juicity، TrustTunnel، MASQUE، OpenConnect، L2TPv3، SOCKS5 over TLS.

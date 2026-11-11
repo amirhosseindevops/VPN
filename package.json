@@ -1,9 +1,9 @@
 {
-  "name": "shield-vpn",
-  "version": "1.0.0",
-  "description": "Shield VPN - multi-protocol VPN/proxy client for Windows",
+  "name": "parvaz",
+  "version": "2.0.0",
+  "description": "Parvaz - multi-protocol VPN/proxy client for Windows",
   "main": "src/main.js",
-  "author": "Shield VPN",
+  "author": "Parvaz",
   "scripts": {
     "start": "electron .",
     "cores": "powershell -ExecutionPolicy Bypass -File scripts/fetch-cores.ps1",
@@ -14,8 +14,8 @@
     "electron-builder": "^24.13.3"
   },
   "build": {
-    "appId": "app.shieldvpn.client",
-    "productName": "Shield VPN",
+    "appId": "app.parvaz.client",
+    "productName": "Parvaz",
     "files": ["src/**/*", "assets/**/*", "package.json"],
     "extraResources": [{ "from": "cores", "to": "cores" }],
     "win": {

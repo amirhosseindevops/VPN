@@ -1,14 +1,24 @@
 'use strict';
 // Builds a sing-box (1.12.x) config for a node.
+const CHAIN = ['vless', 'vmess', 'trojan', 'ssh', 'shadowsocks', 'socks', 'http', 'hysteria', 'hysteria2', 'tuic', 'anytls'];
+const alpnOf = n => (n.alpn ? n.alpn.split(',').map(s => s.trim()).filter(Boolean) : undefined);
+
 function tlsOf(n) {
   if (n.security !== 'tls' && n.security !== 'reality') return undefined;
   const t = { enabled: true, server_name: n.sni || n.host || n.server };
   if (n.insecure) t.insecure = true;
-  if (n.alpn) t.alpn = n.alpn.split(',').map(s => s.trim());
+  if (alpnOf(n)) t.alpn = alpnOf(n);
   if (n.security === 'reality') {
     t.reality = { enabled: true, public_key: n.pbk, short_id: n.sid || '' };
     t.utls = { enabled: true, fingerprint: n.fp || 'chrome' };
   } else if (n.fp) t.utls = { enabled: true, fingerprint: n.fp };
+  return t;
+}
+// for protocols that always run over TLS/QUIC
+function tlsReq(n, defAlpn) {
+  const t = { enabled: true, server_name: n.sni || n.host || n.server };
+  if (n.insecure) t.insecure = true;
+  const a = alpnOf(n) || defAlpn; if (a) t.alpn = a;
   return t;
 }
 
@@ -23,6 +33,8 @@ function transportOf(n) {
   return undefined;
 }
 
+const hop = n => (n.ports ? { server_ports: [String(n.ports).replace('-', ':')] } : {});
+
 function outbound(n) {
   const b = { tag: 'proxy', server: n.server, server_port: n.port };
   switch (n.type) {
@@ -30,6 +42,14 @@ function outbound(n) {
     case 'vmess': return { ...b, type: 'vmess', uuid: n.uuid, security: n.scy || 'auto', alter_id: n.aid || 0, tls: tlsOf(n), transport: transportOf(n) };
     case 'trojan': return { ...b, type: 'trojan', password: n.password, tls: tlsOf(n) || { enabled: true, server_name: n.sni || n.server }, transport: transportOf(n) };
     case 'ssh': return { ...b, type: 'ssh', user: n.user, password: n.password || undefined, private_key: n.privateKey || undefined };
+    case 'shadowsocks': return { ...b, type: 'shadowsocks', method: n.method, password: n.password, plugin: n.plugin || undefined, plugin_opts: n.pluginOpts || undefined };
+    case 'socks': return { ...b, type: 'socks', version: '5', username: n.user || undefined, password: n.password || undefined };
+    case 'http': return { ...b, type: 'http', username: n.user || undefined, password: n.password || undefined, tls: n.security === 'tls' ? tlsReq(n) : undefined };
+    case 'hysteria2': return { ...b, ...hop(n), type: 'hysteria2', password: n.password, up_mbps: n.up || undefined, down_mbps: n.down || undefined,
+      obfs: n.obfsPassword ? { type: 'salamander', password: n.obfsPassword } : undefined, tls: tlsReq(n) };
+    case 'hysteria': return { ...b, ...hop(n), type: 'hysteria', auth_str: n.auth || undefined, up_mbps: n.up || 100, down_mbps: n.down || 100, obfs: n.obfs || undefined, tls: tlsReq(n) };
+    case 'tuic': return { ...b, type: 'tuic', uuid: n.uuid, password: n.password || undefined, congestion_control: n.cc || 'bbr', udp_relay_mode: n.udpMode || 'native', tls: tlsReq(n, ['h3']) };
+    case 'anytls': return { ...b, type: 'anytls', password: n.password, tls: tlsReq(n) };
   }
   throw new Error('Unsupported type: ' + n.type);
 }
@@ -41,7 +61,7 @@ function wgEndpoint(n) {
     peers: [{ address: n.server, port: n.port, public_key: n.publicKey, pre_shared_key: n.psk || undefined, allowed_ips: ['0.0.0.0/0', '::/0'] }] };
 }
 
-function buildSingbox(n, s) {
+function buildSingbox(n, s, all = []) {
   const cfg = {
     log: { level: 'info', timestamp: false },
     dns: {
@@ -58,7 +78,22 @@ function buildSingbox(n, s) {
       rules: [{ action: 'sniff' }, { protocol: 'dns', action: 'hijack-dns' }]
     }
   };
-  if (n.type === 'wireguard') cfg.endpoints = [wgEndpoint(n)]; else cfg.outbounds.push(outbound(n));
+  if (s.apiPort) cfg.experimental = { clash_api: { external_controller: `127.0.0.1:${s.apiPort}`, secret: s.apiSecret } }; // live traffic stats
+  if (s.shareLan) { // separate listener so local apps never need the LAN password
+    const lan = { type: 'mixed', tag: 'lan-in', listen: '0.0.0.0', listen_port: s.lanPort };
+    if (s.lanUser && s.lanPass) lan.users = [{ username: s.lanUser, password: s.lanPass }];
+    cfg.inbounds.push(lan);
+  }
+  if (n.type === 'wireguard') cfg.endpoints = [wgEndpoint(n)];
+  else if (n.type === 'relay') {
+    const hops = (n.chain || []).map(id => all.find(x => x.id === id)).filter(Boolean);
+    if (hops.length < 2 || hops.some(h => !CHAIN.includes(h.type))) throw new Error('RELAY_INVALID');
+    hops.forEach((h, i) => {
+      const o = outbound(h); o.tag = i === hops.length - 1 ? 'proxy' : 'hop' + i;
+      if (i > 0) o.detour = 'hop' + (i - 1);
+      cfg.outbounds.push(o);
+    });
+  } else cfg.outbounds.push(outbound(n));
   if (s.mode === 'tun') {
     // IPv4 + IPv6 both enter the tunnel: no IPv6 leak. strict_route blocks DNS/route bypass on Windows.
     cfg.inbounds.push({ type: 'tun', tag: 'tun-in', address: [TUN_V4, TUN_V6], auto_route: true, strict_route: true, stack: 'mixed' });
@@ -67,4 +102,4 @@ function buildSingbox(n, s) {
   return cfg;
 }
 
-module.exports = { buildSingbox };
+module.exports = { buildSingbox, CHAIN };

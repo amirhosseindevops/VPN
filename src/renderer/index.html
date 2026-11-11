@@ -3,31 +3,52 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:">
-<title>Shield VPN</title>
+<title>Parvaz</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body data-state="idle">
 <div class="app">
   <header class="top">
-    <div class="brand"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 2l8 3v6c0 5-3.4 9.3-8 11-4.6-1.7-8-6-8-11V5l8-3z" fill="currentColor"/></svg><span>Shield</span></div>
+    <div class="brand"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M3 12.5 21 4l-4.6 16-4.9-5.1L3 12.5z" fill="currentColor"/><path d="m11.5 14.9 9.5-10.9" stroke="#090d1a" stroke-width="1.4" fill="none"/></svg><span data-i="appName"></span></div>
     <div class="tools"><button id="lang" class="ghost"></button><button id="openSettings" class="ghost" data-i="settings"></button></div>
   </header>
   <main>
-    <section class="panel">
-      <div class="ring">
-        <svg viewBox="0 0 24 24" width="54" height="54" aria-hidden="true"><path d="M12 2l8 3v6c0 5-3.4 9.3-8 11-4.6-1.7-8-6-8-11V5l8-3z" fill="currentColor"/></svg>
-        <span id="stateText"></span>
-      </div>
+    <section class="panel card">
+      <div class="orb"><svg viewBox="0 0 24 24" width="50" height="50" aria-hidden="true"><path d="M3 12.5 21 4l-4.6 16-4.9-5.1L3 12.5z" fill="currentColor"/></svg></div>
+      <div class="stateText" id="stateText"></div>
+      <div class="timer" id="timer" dir="ltr"></div>
       <div class="who" id="who"></div>
+      <div class="chip" id="lanChip" dir="ltr" hidden></div>
       <div class="seg" id="seg"><button data-mode="proxy" data-i="modeProxy"></button><button data-mode="tun" data-i="modeTun"></button></div>
       <p class="hint" id="modeHint"></p>
       <button id="main" class="primary"></button>
       <p class="msg" id="msg" role="status"></p>
     </section>
-    <section class="list">
-      <div class="listHead"><h2 data-i="servers"></h2><div class="row"><button id="pingAll" class="ghost" data-i="testAll"></button><button id="add" class="solid" data-i="add"></button></div></div>
-      <ul id="nodes"></ul>
-      <div id="empty" class="empty"><b data-i="emptyTitle"></b><span data-i="emptyBody"></span><button id="addBig" class="solid" data-i="add"></button></div>
+    <section class="right">
+      <div class="dash card">
+        <div class="speeds">
+          <div class="sp dn"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 4v13m0 0-5-5m5 5 5-5" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b id="vDown" dir="ltr">0 B/s</b><small data-i="download"></small></div></div>
+          <div class="sp up"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 20V7m0 0-5 5m5-5 5 5" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b id="vUp" dir="ltr">0 B/s</b><small data-i="upload"></small></div></div>
+        </div>
+        <svg id="graph" viewBox="0 0 300 80" preserveAspectRatio="none" aria-hidden="true">
+          <defs><linearGradient id="gArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="s1"/><stop offset="1" class="s2"/></linearGradient></defs>
+          <line x1="0" y1="79" x2="300" y2="79" class="base"/>
+          <polygon id="aDown" fill="url(#gArea)" points=""/>
+          <polyline id="lDown" class="ln dn" fill="none" points=""/>
+          <polyline id="lUp" class="ln up" fill="none" points=""/>
+        </svg>
+        <p class="note" id="dashNote" hidden></p>
+        <div class="tiles">
+          <div><small data-i="session"></small><b id="tSess" dir="ltr"></b></div>
+          <div><small data-i="today"></small><b id="tToday" dir="ltr"></b></div>
+          <div><small data-i="allTime"></small><b id="tAll" dir="ltr"></b></div>
+        </div>
+      </div>
+      <div class="list">
+        <div class="listHead"><h2 data-i="servers"></h2><div class="row"><button id="pingAll" class="ghost" data-i="testAll"></button><button id="add" class="solid" data-i="add"></button></div></div>
+        <ul id="nodes"></ul>
+        <div id="empty" class="empty"><b data-i="emptyTitle"></b><span data-i="emptyBody"></span><button id="addBig" class="solid" data-i="add"></button></div>
+      </div>
     </section>
   </main>
 </div>
@@ -45,7 +66,14 @@
   </div>
   <div id="paneManual" hidden>
     <label class="fld"><span data-i="protocol"></span>
-      <select id="mProto" dir="ltr"><option>vless</option><option>vmess</option><option>trojan</option><option>ssh</option><option>wireguard</option><option>openvpn</option></select></label>
+      <select id="mProto" dir="ltr">
+        <option value="vless">VLESS</option><option value="vmess">VMess</option><option value="trojan">Trojan</option>
+        <option value="shadowsocks">Shadowsocks</option><option value="socks">SOCKS5</option><option value="http">HTTP / HTTPS</option>
+        <option value="hysteria2">Hysteria2</option><option value="hysteria">Hysteria</option><option value="tuic">TUIC</option><option value="anytls">AnyTLS</option>
+        <option value="ssh">SSH</option><option value="wireguard">WireGuard</option><option value="openvpn">OpenVPN</option>
+        <option value="relay">Relay (chain)</option>
+        <option value="ikev2">IKEv2 (Windows)</option><option value="l2tp">L2TP/IPsec (Windows)</option><option value="sstp">SSTP (Windows)</option><option value="pptp">PPTP (Windows)</option>
+      </select></label>
     <div id="mFields"></div>
     <div class="row end"><button id="mSave" class="solid" data-i="saveServer"></button></div>
   </div>
@@ -61,12 +89,23 @@
 
 <dialog id="dlgSet">
   <h3 data-i="settings"></h3>
-  <label class="fld"><span data-i="port"></span><input id="sPort" type="number" min="1024" max="65535" dir="ltr"></label>
-  <label class="fld"><span data-i="dns"></span><select id="sDns" dir="ltr"><option>1.1.1.1</option><option>8.8.8.8</option><option>9.9.9.9</option><option>94.140.14.14</option></select></label>
-  <label class="chk"><input id="sKs" type="checkbox"><span><b data-i="killSwitch"></b><small data-i="killSwitchHint"></small></span></label>
-  <label class="chk"><input id="sLan" type="checkbox"><span><b data-i="bypassLan"></b></span></label>
-  <div class="fld"><span data-i="restoreHint"></span><button id="restore" class="ghost" data-i="restore"></button></div>
-  <div class="fld"><span data-i="logs"></span><pre id="logBox" dir="ltr"></pre></div>
+  <div class="setBody">
+    <label class="fld"><span data-i="port"></span><input id="sPort" type="number" min="1024" max="65535" dir="ltr"></label>
+    <label class="fld"><span data-i="dns"></span><select id="sDns" dir="ltr"><option>1.1.1.1</option><option>8.8.8.8</option><option>9.9.9.9</option><option>94.140.14.14</option></select></label>
+    <label class="chk"><input id="sKs" type="checkbox"><span><b data-i="killSwitch"></b><small data-i="killSwitchHint"></small></span></label>
+    <label class="chk"><input id="sLan" type="checkbox"><span><b data-i="bypassLan"></b></span></label>
+    <div class="group">
+      <label class="chk"><input id="sShare" type="checkbox"><span><b data-i="lanShare"></b><small data-i="lanShareHint"></small></span></label>
+      <div id="shareBox">
+        <label class="fld"><span data-i="lanPort"></span><input id="sLanPort" type="number" min="1024" max="65535" dir="ltr"></label>
+        <div class="row"><label class="fld grow"><span data-i="lanUser"></span><input id="sLanUser" type="text" dir="ltr" autocomplete="off"></label><label class="fld grow"><span data-i="lanPass"></span><input id="sLanPass" type="text" dir="ltr" autocomplete="off"></label></div>
+        <div class="fld"><span data-i="lanAddr"></span><div id="lanList" class="addr" dir="ltr"></div></div>
+      </div>
+    </div>
+    <div class="fld"><span data-i="resetUsageHint"></span><button id="resetUsage" class="ghost" data-i="resetUsage"></button></div>
+    <div class="fld"><span data-i="restoreHint"></span><button id="restore" class="ghost" data-i="restore"></button></div>
+    <div class="fld"><span data-i="logs"></span><pre id="logBox" dir="ltr"></pre></div>
+  </div>
   <div class="row end"><button class="ghost" data-close data-i="close"></button></div>
 </dialog>
 <script src="i18n.js"></script>
