@@ -1,12 +1,12 @@
 'use strict';
-const { contextBridge, ipcRenderer: r } = require('electron');
+const { contextBridge, ipcRenderer: r, webUtils } = require('electron');
+const call = c => (...a) => r.invoke(c, ...a);
 contextBridge.exposeInMainWorld('api', {
-  state: () => r.invoke('state'), add: t => r.invoke('add', t), sub: u => r.invoke('sub', u),
-  file: () => r.invoke('file'), fileText: (n, t) => r.invoke('fileText', n, t), manual: f => r.invoke('manual', f),
-  creds: (id, u, p) => r.invoke('creds', id, u, p),
-  remove: id => r.invoke('remove', id), ping: id => r.invoke('ping', id),
-  connect: id => r.invoke('connect', id), disconnect: () => r.invoke('disconnect'),
-  settings: s => r.invoke('settings', s), restore: () => r.invoke('restore'),
-  lan: () => r.invoke('lan'), resetUsage: () => r.invoke('resetUsage'),
+  state: call('state'), lan: call('lan'), detect: call('detect'), smart: call('smart'), file: call('file'), importPath: call('importPath'),
+  sub: call('sub'), subUpdate: call('subUpdate'), subRemove: call('subRemove'), manual: call('manual'), creds: call('creds'),
+  remove: call('remove'), ping: call('ping'), connect: call('connect'), disconnect: call('disconnect'), settings: call('settings'),
+  restore: call('restore'), resetUsage: call('resetUsage'), share: call('share'), saveText: call('saveText'), copy: call('copy'),
+  clipboardRead: call('clipboardRead'), exportAll: call('exportAll'), importBackup: call('importBackup'),
+  pathOf: f => { try { return webUtils.getPathForFile(f); } catch { return ''; } },
   on: (c, f) => r.on(c, (_, ...a) => f(...a))
 });

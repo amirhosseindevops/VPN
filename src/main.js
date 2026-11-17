@@ -1,24 +1,34 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, safeStorage, net: eNet } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, safeStorage, clipboard, Tray, Menu, nativeImage, net: eNet } = require('electron');
 const path = require('path'), fs = require('fs'), net = require('net'), os = require('os'), http = require('http'), crypto = require('crypto');
 const { spawn, execFile, execFileSync } = require('child_process');
-const { parseText, parseWg, parseOvpn } = require('./parser');
+const { parseTextEx, parseWg, parseOvpn } = require('./parser');
 const { buildSingbox, CHAIN } = require('./config');
+const { prepare } = require('./ovpn');
+const { shareText, fingerprint } = require('./share');
+let QR = null; try { QR = require('qrcode'); } catch { /* optional */ }
 
 if (!app.requestSingleInstanceLock()) app.quit();
+app.setAppUserModelId('app.parvaz.client');
 
 const data = app.getPath('userData');
 const storeFile = path.join(data, 'store.bin'), ksFlag = path.join(data, 'ks.flag'), pxFlag = path.join(data, 'proxy.flag'), lanFlag = path.join(data, 'lan.flag');
+const ovpnDir = path.join(data, 'ovpn');
+const iconPath = path.join(__dirname, '..', 'assets', 'icon.png');
 const coreDir = app.isPackaged ? path.join(process.resourcesPath, 'cores') : path.join(__dirname, '..', 'cores');
 const singbox = path.join(coreDir, 'sing-box.exe');
-const defaults = { lang: 'fa', mode: 'tun', port: 2080, killSwitch: true, bypassLan: true, dns: '1.1.1.1', last: null,
-  shareLan: false, lanPort: 2081, lanUser: '', lanPass: '' };
+const defaults = {
+  lang: 'fa', mode: 'tun', port: 2080, killSwitch: true, bypassLan: true, dns: '1.1.1.1', bootstrapDns: 'system', tunStack: 'mixed', last: null,
+  shareLan: false, lanPort: 2081, lanUser: '', lanPass: '',
+  bypassIr: false, directList: '', bypassApps: '',
+  closeToTray: true, startMinimized: false, autostart: false, autoConnect: false, autoReconnect: true, autoUpdateSubs: true
+};
 const NATIVE = { ikev2: 'Ikev2', l2tp: 'L2tp', sstp: 'Sstp', pptp: 'Pptp' };   // Windows built-in VPN client
 const opt = { windowsHide: true, stdio: 'ignore' };
 const rm = f => { try { fs.unlinkSync(f); } catch { /* none */ } };
 
-let store = { nodes: [], settings: { ...defaults }, usage: { total: { up: 0, down: 0 }, days: {} } };
-let win = null, proc = null, logs = [], status = { state: 'idle' }, busy = false, nativeName = null, statsReq = null, lastSave = 0;
+let store = { nodes: [], subs: [], settings: { ...defaults }, usage: { total: { up: 0, down: 0 }, days: {} }, window: null };
+let win = null, tray = null, quitting = false, proc = null, logs = [], status = { state: 'idle' }, busy = false, nativeName = null, statsReq = null, lastSave = 0, retry = 0;
 
 // ---------- storage (encrypted with Windows DPAPI via safeStorage) ----------
 function load() {
@@ -27,7 +37,7 @@ function load() {
     if (!fs.existsSync(f)) f = path.join(app.getPath('appData'), 'shield-vpn', 'store.bin'); // migrate from the old name
     const b = fs.readFileSync(f);
     const j = JSON.parse(safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(b) : b.toString());
-    store = { nodes: j.nodes || [], settings: { ...defaults, ...j.settings }, usage: j.usage || store.usage };
+    store = { ...store, nodes: j.nodes || [], subs: j.subs || [], settings: { ...defaults, ...j.settings }, usage: j.usage || store.usage, window: j.window || null };
   } catch { /* first run */ }
 }
 function save() {
@@ -36,7 +46,32 @@ function save() {
 }
 const send = (c, ...a) => { if (win && !win.isDestroyed()) win.webContents.send(c, ...a); };
 function log(s) { s = String(s).replace(/\x1b\[[0-9;]*m/g, '').trimEnd(); if (!s) return; logs.push(s); if (logs.length > 300) logs.shift(); send('log', s); }
-function setStatus(state, extra = {}) { status = { state, ...extra }; send('status', status); }
+function setStatus(state, extra = {}) { status = { state, ...extra, ks: fs.existsSync(ksFlag) }; send('status', status); rebuildTray(); }
+
+// ---------- tray ----------
+const showWin = () => { if (win) { win.show(); if (win.isMinimized()) win.restore(); win.focus(); } };
+function rebuildTray() {
+  if (!tray) return;
+  const fa = store.settings.lang === 'fa', on = ['connecting', 'connected'].includes(status.state);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: fa ? 'نمایش' : 'Show', click: showWin },
+    { label: on ? (fa ? 'قطع اتصال' : 'Disconnect') : (fa ? 'اتصال' : 'Connect'), click: () => { if (on) disconnect(); else if (store.settings.last) connect(store.settings.last); } },
+    { type: 'separator' },
+    { label: fa ? 'خروج' : 'Quit', click: () => { quitting = true; app.quit(); } }
+  ]));
+  tray.setToolTip('Parvaz — ' + status.state);
+}
+function createTray() {
+  try { tray = new Tray(nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 })); tray.on('click', showWin); rebuildTray(); }
+  catch (e) { tray = null; log('tray: ' + e.message); }
+}
+function setAutostart(on) {
+  const exe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+  try {
+    if (on) execFileSync('schtasks', ['/Create', '/TN', 'Parvaz', '/TR', `"${exe}" --autostart`, '/SC', 'ONLOGON', '/RL', 'HIGHEST', '/F'], opt);
+    else execFileSync('schtasks', ['/Delete', '/TN', 'Parvaz', '/F'], opt);
+  } catch (e) { log('autostart: ' + e.message); }
+}
 
 // ---------- usage statistics ----------
 const dayKey = () => new Date().toLocaleDateString('en-CA');
@@ -71,7 +106,7 @@ function startStats(port, secret, tries = 0) {
 const RULE = 'Parvaz-KS', LAN_RULE = 'Parvaz-LAN';
 const netsh = a => { try { execFileSync('netsh', a, opt); } catch (e) { log('netsh: ' + e.message); } };
 function ksOn(exe) {
-  ksOff(true);
+  netsh(['advfirewall', 'firewall', 'delete', 'rule', `name=${RULE}`]);   // the block policy stays active while rules are refreshed
   const add = extra => netsh(['advfirewall', 'firewall', 'add', 'rule', `name=${RULE}`, 'dir=out', 'action=allow', 'enable=yes', ...extra]);
   add([`program=${exe}`]);                                              // the core itself may reach the VPN server
   add(['localip=172.19.0.0/30,fdfe:dcba:9876::/126']);                  // traffic that enters the tunnel interface
@@ -119,35 +154,52 @@ function setSysProxy(on, port, force) {
   } catch (e) { log('proxy: ' + e.message); }
   execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command', REFRESH], { windowsHide: true }, () => {});
 }
+const portFree = (p, host) => new Promise(res => { const s = net.createServer(); s.once('error', () => res(false)); s.once('listening', () => s.close(() => res(true))); s.listen(p, host); });
+async function freePort(p, host, avoid = []) {
+  for (let i = 0; i < 60; i++) { const c = p + i; if (c < 65536 && !avoid.includes(c) && await portFree(c, host)) { if (i) log(`Port ${p} is busy, using ${c}`); return c; } }
+  throw new Error('PORT_BUSY');
+}
 
 // ---------- process control ----------
 function run(exe, args, okRe, failRe, ms) {
   return new Promise((resolve, reject) => {
     const p = spawn(exe, args, { windowsHide: true, cwd: path.dirname(exe) });
-    proc = p; let done = false;
+    proc = p; let done = false; const tail = [];
     const fin = e => { if (done) return; done = true; clearTimeout(tm); e ? reject(e) : resolve(); };
-    const tm = setTimeout(() => fin(new Error('Timeout while connecting')), ms);
-    const on = d => { for (const l of d.toString().split(/\r?\n/)) { log(l); if (okRe.test(l)) fin(); else if (failRe && failRe.test(l)) fin(new Error(l)); } };
+    const tm = setTimeout(() => fin(new Error(tail.slice(-2).join(' | ') || 'Timeout while connecting')), ms);
+    const on = d => { for (const l of d.toString().split(/\r?\n/)) { if (!l.trim()) continue; log(l); tail.push(l.trim()); if (tail.length > 6) tail.shift(); if (okRe.test(l)) fin(); else if (failRe && failRe.test(l)) fin(new Error(l)); } };
     p.stdout.on('data', on); p.stderr.on('data', on);
     p.on('error', fin);
     p.on('exit', code => {
-      if (!done) return fin(new Error('Core exited (' + code + ')'));
-      if (proc === p) { proc = null; stopStats(); setSysProxy(false); lanOff(); setStatus('error', { id: status.id, message: 'CLOSED' }); } // kill switch stays ON on purpose
+      if (!done) return fin(new Error(tail.slice(-2).join(' | ') || 'Core exited (' + code + ')'));
+      if (proc !== p) return;
+      proc = null; stopStats(); setSysProxy(false); lanOff();            // kill switch stays ON on purpose
+      const id = status.id; setStatus('error', { id, message: 'CLOSED' });
+      if (store.settings.autoReconnect && retry < 3 && !quitting) { retry++; setTimeout(() => { if (status.state === 'error' && status.message === 'CLOSED') connect(id, { keepKs: true }); }, 3000 * retry); }
     });
   });
 }
-const authFile = path.join(data, 'ovpn.auth'), ovpnFile = path.join(data, 'ovpn.ovpn');
 function findOpenVPN() {
   const pf = [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean);
   return [...pf.map(p => path.join(p, 'OpenVPN', 'bin', 'openvpn.exe')), path.join(coreDir, 'openvpn', 'openvpn.exe')].find(f => fs.existsSync(f));
 }
+const ovpnVersion = exe => new Promise(res => execFile(exe, ['--version'], { windowsHide: true, timeout: 8000 }, (e, so) => {
+  const m = String(so || '').match(/OpenVPN (\d+)\.(\d+)/); res(m ? [+m[1], +m[2]] : null);
+}));
 async function startOpenVPN(n) {
   const exe = findOpenVPN(); if (!exe) throw new Error('OPENVPN_MISSING');
-  fs.writeFileSync(ovpnFile, n.config);
-  const args = ['--config', ovpnFile, '--block-outside-dns', '--verb', '3'];
+  if (n.needAuth && !n.user) throw new Error('OVPN_NEEDS_AUTH');
+  fs.rmSync(ovpnDir, { recursive: true, force: true }); fs.mkdirSync(ovpnDir, { recursive: true });
+  const cfg = path.join(ovpnDir, 'client.ovpn');
+  fs.writeFileSync(cfg, n.config);
+  for (const [name, b64] of Object.entries(n.files || {})) fs.writeFileSync(path.join(ovpnDir, path.basename(name)), Buffer.from(b64, 'base64'));
+  const ver = await ovpnVersion(exe);
+  const args = ['--config', cfg, '--cd', ovpnDir, '--verb', '3'];
+  if (!/block-outside-dns/.test(n.config)) args.push('--block-outside-dns');
   if (!/redirect-gateway/.test(n.config)) args.push('--redirect-gateway', 'def1');
-  if (n.user) { fs.writeFileSync(authFile, `${n.user}\n${n.pass || ''}\n`); args.push('--auth-user-pass', authFile); }
-  await run(exe, args, /Initialization Sequence Completed/, /AUTH_FAILED|Exiting due to fatal error/, 60000);
+  if (ver && (ver[0] > 2 || (ver[0] === 2 && ver[1] >= 6))) args.push('--disable-dco');   // DCO driver breaks many real-world configs
+  if (n.user) { const af = path.join(ovpnDir, 'auth.txt'); fs.writeFileSync(af, `${n.user}\n${n.pass || ''}\n`); args.push('--auth-user-pass', af); }
+  await run(exe, args, /Initialization Sequence Completed/, /AUTH_FAILED|Exiting due to fatal error|Options error|TLS Error: TLS key negotiation failed|Cannot open|cannot load/i, 90000);
 }
 
 // IKEv2 / L2TP / SSTP / PPTP through the Windows built-in VPN client. User values go through env vars, never into the script text.
@@ -163,13 +215,14 @@ const ps = (script, env) => new Promise((res, rej) => execFile('powershell', ['-
   { windowsHide: true, env: { ...process.env, ...env }, timeout: 60000 }, (e, so, se) => (e ? rej(new Error(String(se || so || e.message).trim().slice(0, 400))) : res(String(so)))));
 async function startNative(n) {
   const name = 'Parvaz-' + n.id.slice(0, 8);
+  if (n.type === 'l2tp') { try { execFileSync('reg', ['add', 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\PolicyAgent', '/v', 'AssumeUDPEncapsulationContextOnSendRule', '/t', 'REG_DWORD', '/d', '2', '/f'], opt); } catch { /* needs admin */ } }
   await ps(ADD_VPN, { PV_NAME: name, PV_SERVER: n.server, PV_TYPE: NATIVE[n.type], PV_PSK: n.psk || '' });
   nativeName = name;
   await new Promise((res, rej) => execFile('rasdial', [name, n.user || '', n.password || ''], { windowsHide: true, timeout: 60000 }, (e, so) => {
     log(String(so)); e ? rej(new Error(String(so).trim().split(/\r?\n/).filter(Boolean).pop() || e.message)) : res();
   }));
 }
-async function disconnect(quiet) {
+async function disconnect(quiet, keepKs) {
   stopStats();
   const p = proc; proc = null;
   if (p) { try { execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], opt); } catch { /* gone */ } }
@@ -178,13 +231,14 @@ async function disconnect(quiet) {
     ps("Remove-VpnConnection -Name $env:PV_NAME -Force -ErrorAction SilentlyContinue", { PV_NAME: nativeName }).catch(() => {});
     nativeName = null;
   }
-  setSysProxy(false); ksOff(); lanOff(); rm(authFile); rm(ovpnFile); save();
+  setSysProxy(false); if (!keepKs) ksOff(); lanOff(); fs.rmSync(ovpnDir, { recursive: true, force: true }); save();
   if (!quiet) setStatus('idle');
 }
-async function connect(id) {
+async function connect(id, opts = {}) {
   if (busy) return; busy = true;
+  if (!opts.keepKs) retry = 0;
   try {
-    await disconnect(true);
+    await disconnect(true, opts.keepKs);
     const n = store.nodes.find(x => x.id === id); if (!n) return;
     store.settings.last = id; save();
     setStatus('connecting', { id });
@@ -193,65 +247,175 @@ async function connect(id) {
     else if (NATIVE[n.type]) await startNative(n);
     else {
       if (!fs.existsSync(singbox)) throw new Error('CORE_MISSING');
-      if (s.shareLan && s.lanPort === s.port) throw new Error('Port conflict');
-      const apiPort = 20000 + Math.floor(Math.random() * 30000), apiSecret = crypto.randomBytes(16).toString('hex');
-      const cfgFile = path.join(data, 'config.json');
-      fs.writeFileSync(cfgFile, JSON.stringify(buildSingbox(n, { ...s, mode: tun ? 'tun' : 'proxy', apiPort, apiSecret }, store.nodes), null, 1));
+      const port = await freePort(s.port, '127.0.0.1');
+      const lanPort = s.shareLan ? await freePort(s.lanPort, '0.0.0.0', [port]) : 0;
+      const apiPort = await freePort(20000 + Math.floor(Math.random() * 30000), '127.0.0.1', [port, lanPort]);
+      const apiSecret = crypto.randomBytes(16).toString('hex'), cfgFile = path.join(data, 'config.json');
+      fs.writeFileSync(cfgFile, JSON.stringify(buildSingbox(n, { ...s, port, lanPort, mode: tun ? 'tun' : 'proxy', apiPort, apiSecret }, store.nodes), null, 1));
       await run(singbox, ['run', '-c', cfgFile], /sing-box started/i, /FATAL/, 25000);
-      if (tun) { if (s.killSwitch) ksOn(singbox); } else setSysProxy(true, s.port);
-      if (s.shareLan) lanOn(s.lanPort);
-      setStatus('connected', { id, since: Date.now() });
+      if (tun) { if (s.killSwitch) ksOn(singbox); } else setSysProxy(true, port);
+      if (s.shareLan) lanOn(lanPort);
+      retry = 0; setStatus('connected', { id, since: Date.now(), port, lanPort });
       startStats(apiPort, apiSecret);
       return;
     }
-    setStatus('connected', { id, since: Date.now() });
-  } catch (e) { await disconnect(true); setStatus('error', { id, message: e.message }); }
-  finally { busy = false; }
+    retry = 0; setStatus('connected', { id, since: Date.now() });
+  } catch (e) {
+    await disconnect(true, opts.keepKs); setStatus('error', { id, message: e.message });
+    if (opts.keepKs && store.settings.autoReconnect && retry < 3 && !quitting) { retry++; setTimeout(() => { if (status.state === 'error') connect(id, { keepKs: true }); }, 3000 * retry); }
+  } finally { busy = false; }
 }
 
-// ---------- misc ----------
+// ---------- servers, import, subscriptions ----------
 function tcpPing(host, port) {
   return new Promise(res => {
     const t = Date.now(), s = net.connect({ host, port, timeout: 4000 }, () => { s.destroy(); res(Date.now() - t); });
     s.on('error', () => res(-1)); s.on('timeout', () => { s.destroy(); res(-1); });
   });
 }
-function addNodes(list) { list.forEach(n => { n.id = crypto.randomUUID(); store.nodes.push(n); }); save(); return list.length; }
-const NOPING = ['wireguard', 'openvpn', 'hysteria', 'hysteria2', 'tuic', 'relay', 'ikev2', 'l2tp', 'sstp', 'pptp'];   // UDP/system based: a TCP ping would be misleading
-
-ipcMain.handle('state', () => ({ nodes: store.nodes, settings: store.settings, status, logs, lan: lanIps(), ...usageSummary() }));
-ipcMain.handle('lan', () => lanIps());
-ipcMain.handle('resetUsage', () => { store.usage = { total: { up: 0, down: 0 }, days: {} }; save(); return usageSummary(); });
-ipcMain.handle('add', (_, text) => addNodes(parseText(String(text || ''))));
-ipcMain.handle('sub', async (_, url) => {
-  if (!/^https?:\/\//i.test(url)) return -1;
-  try {
-    const r = await eNet.fetch(url, { headers: { 'User-Agent': 'Parvaz' } });
-    if (!r.ok) return -1;
-    return addNodes(parseText(await r.text()));
-  } catch { return -1; }
-});
-ipcMain.handle('file', async () => {
-  const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'OpenVPN / WireGuard', extensions: ['ovpn', 'conf'] }] });
-  if (r.canceled) return { added: 0, needAuth: [] };
-  const list = [];
-  for (const f of r.filePaths) {
-    const txt = fs.readFileSync(f, 'utf8'), name = path.basename(f).replace(/\.\w+$/, '');
-    const n = f.toLowerCase().endsWith('.ovpn') ? parseOvpn(txt, name) : parseWg(txt, name);
-    if (n) list.push(n);
+function addNodes(list, subId) {
+  const have = new Set(store.nodes.map(fingerprint)), ids = []; let dup = 0;
+  for (const n of list) {
+    const k = fingerprint(n); if (have.has(k)) { dup++; continue; }
+    have.add(k); n.id = crypto.randomUUID(); if (subId) n.sub = subId; store.nodes.push(n); ids.push(n.id);
   }
-  addNodes(list);
-  return { added: list.length, needAuth: list.filter(n => n.needAuth).map(n => n.id) };
+  save(); return { added: ids.length, dup, ids };
+}
+const NOPING = ['wireguard', 'openvpn', 'hysteria', 'hysteria2', 'tuic', 'relay', 'ikev2', 'l2tp', 'sstp', 'pptp'];   // UDP/system based: a TCP ping would be misleading
+const looksOvpn = t => /^\s*remote\s+\S+/im.test(t) && /(^\s*client\s*$|^\s*dev\s|<ca>|^\s*proto\s)/im.test(t);
+const isWg = t => /\[Interface\][\s\S]*\[Peer\]/i.test(t);
+
+function ovpnNode(text, name, dir) {
+  const p = prepare(text, dir), n = parseOvpn(p.config, name);
+  if (!n) return null;
+  n.files = Object.keys(p.files).length ? p.files : undefined; n.user = p.user; n.pass = p.pass; n.needAuth = p.needAuth && !p.user;
+  if (p.warn.length) log('Referenced files not found: ' + p.warn.join(', '));
+  return n;
+}
+function importText(text, name, dir) {
+  if (isWg(text)) { const n = parseWg(text, name || 'WireGuard'); if (!n) return { added: 0, dup: 0, invalid: 1, needAuth: [] }; if (!name) n.name = n.server; return { ...addNodes([n]), invalid: 0, needAuth: [] }; }
+  if (looksOvpn(text)) {
+    const n = ovpnNode(text, name || 'OpenVPN', dir); if (!n) return { added: 0, dup: 0, invalid: 1, needAuth: [] };
+    if (!name) n.name = n.server;
+    const r = addNodes([n]); return { ...r, invalid: 0, needAuth: n.needAuth ? r.ids : [] };
+  }
+  const { nodes, invalid } = parseTextEx(text);
+  return { ...addNodes(nodes), invalid, needAuth: [] };
+}
+function importPath(p) {
+  if (fs.statSync(p).size > 5e6) return { added: 0, dup: 0, invalid: 1, needAuth: [] };
+  return importText(fs.readFileSync(p, 'utf8'), path.basename(p).replace(/\.\w+$/, ''), path.dirname(p));
+}
+
+async function fetchText(url) {
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), 20000);
+  try {
+    const r = await eNet.fetch(url, { headers: { 'User-Agent': 'Parvaz/2' }, signal: ac.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return { text: (await r.text()).slice(0, 5e6), info: r.headers.get('subscription-userinfo'), title: r.headers.get('profile-title') };
+  } finally { clearTimeout(t); }
+}
+function parseInfo(h) {
+  if (!h) return null; const o = {};
+  for (const p of h.split(';')) { const [k, v] = p.trim().split('='); if (k && v) o[k] = +v || 0; }
+  return o.total || o.upload || o.download ? { up: o.upload || 0, down: o.download || 0, total: o.total || 0, expire: o.expire || 0 } : null;
+}
+async function updateSub(id) {
+  const sub = store.subs.find(s => s.id === id); if (!sub) return { ok: false, err: 'subFail' };
+  const { text, info, title } = await fetchText(sub.url), { nodes } = parseTextEx(text);
+  if (!nodes.length) return { ok: false, err: 'subEmpty' };
+  const oldMap = new Map(store.nodes.filter(n => n.sub === id).map(n => [fingerprint(n), n])), keep = []; let added = 0;
+  for (const n of nodes) {
+    const k = fingerprint(n), ex = oldMap.get(k);
+    if (ex) { ex.name = n.name; keep.push(ex); oldMap.delete(k); } else { n.id = crypto.randomUUID(); n.sub = id; keep.push(n); added++; }
+  }
+  store.nodes = store.nodes.filter(n => n.sub !== id).concat(keep);
+  let nm = null; if (title) { try { nm = title.startsWith('base64:') ? Buffer.from(title.slice(7), 'base64').toString('utf8') : decodeURIComponent(title); } catch { nm = title; } }
+  Object.assign(sub, { updated: Date.now(), count: keep.length, info: parseInfo(info), name: nm || sub.name });
+  save(); return { ok: true, added, removed: oldMap.size, total: keep.length };
+}
+async function addSub(url) {
+  let host; try { host = new URL(url).hostname; } catch { return { ok: false, err: 'subFail' }; }
+  let s = store.subs.find(x => x.url === url), fresh = false;
+  if (!s) { s = { id: crypto.randomUUID(), url, name: host, updated: 0, count: 0 }; store.subs.push(s); fresh = true; }
+  try {
+    const r = await updateSub(s.id);
+    if (!r.ok) throw new Error(r.err);
+    return { ok: true, kind: 'sub', added: r.total, dup: 0, invalid: 0, needAuth: [] };
+  } catch (e) {
+    if (fresh) store.subs = store.subs.filter(x => x !== s); save();
+    return { ok: false, err: e.message === 'subEmpty' ? 'subEmpty' : 'subFail' };
+  }
+}
+async function updateAllSubs() { let n = 0; for (const s of [...store.subs]) { try { if ((await updateSub(s.id)).ok) n++; } catch { /* offline */ } } return n; }
+
+function detect(text) {
+  text = String(text || '').trim();
+  if (!text) return { kind: 'empty', counts: {}, invalid: 0, total: 0 };
+  const { nodes, invalid } = parseTextEx(text);
+  if (/^https?:\/\/\S+$/i.test(text) && !nodes.length) return { kind: 'sub', counts: {}, invalid: 0, total: 1 };
+  if (isWg(text)) return { kind: 'wireguard', counts: {}, invalid: 0, total: 1 };
+  if (looksOvpn(text)) return { kind: 'openvpn', counts: {}, invalid: 0, total: 1 };
+  const counts = {}; nodes.forEach(n => { counts[n.type] = (counts[n.type] || 0) + 1; });
+  return { kind: 'links', counts, invalid, total: nodes.length };
+}
+async function smartImport(text) {
+  text = String(text || '').trim();
+  if (!text) return { ok: true, added: 0, dup: 0, invalid: 0, needAuth: [] };
+  if (/^https?:\/\/\S+$/i.test(text) && !parseTextEx(text).nodes.length) return addSub(text);
+  return { ok: true, ...importText(text) };
+}
+
+ipcMain.handle('state', () => ({ nodes: store.nodes, subs: store.subs, settings: store.settings, status, logs, lan: lanIps(), ...usageSummary() }));
+ipcMain.handle('lan', () => lanIps());
+ipcMain.handle('detect', (_, t) => detect(t));
+ipcMain.handle('smart', (_, t) => smartImport(t));
+ipcMain.handle('clipboardRead', () => clipboard.readText());
+ipcMain.handle('copy', (_, t) => { clipboard.writeText(String(t)); return true; });
+ipcMain.handle('resetUsage', () => { store.usage = { total: { up: 0, down: 0 }, days: {} }; save(); return usageSummary(); });
+ipcMain.handle('file', async () => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'Config', extensions: ['ovpn', 'conf', 'txt', 'json'] }, { name: 'All', extensions: ['*'] }] });
+  const tot = { ok: true, added: 0, dup: 0, invalid: 0, needAuth: [] };
+  if (r.canceled) return tot;
+  for (const f of r.filePaths) { try { const x = importPath(f); tot.added += x.added; tot.dup += x.dup; tot.invalid += x.invalid; tot.needAuth.push(...x.needAuth); } catch { tot.invalid++; } }
+  return tot;
 });
-ipcMain.handle('fileText', (_, name, txt) => {
-  name = String(name); txt = String(txt);
-  const base = name.replace(/\.\w+$/, ''); let n = null;
-  if (/\.ovpn$/i.test(name)) n = parseOvpn(txt, base);
-  else if (/\.conf$/i.test(name)) n = parseWg(txt, base);
-  else { const l = parseText(txt); addNodes(l); return { added: l.length, needAuth: [] }; }
-  if (!n) return { added: 0, needAuth: [] };
-  addNodes([n]);
-  return { added: 1, needAuth: n.needAuth ? [n.id] : [] };
+ipcMain.handle('importPath', (_, p) => { try { return { ok: true, ...importPath(String(p)) }; } catch { return { ok: true, added: 0, dup: 0, invalid: 1, needAuth: [] }; } });
+ipcMain.handle('sub', (_, url) => (/^https?:\/\//i.test(String(url)) ? addSub(String(url).trim()) : { ok: false, err: 'subFail' }));
+ipcMain.handle('subUpdate', async (_, id) => {
+  try { if (id) { const r = await updateSub(id); return r; } return { ok: true, n: await updateAllSubs() }; } catch { return { ok: false, err: 'subFail' }; }
+});
+ipcMain.handle('subRemove', (_, id, withNodes) => {
+  store.subs = store.subs.filter(s => s.id !== id);
+  if (withNodes) store.nodes = store.nodes.filter(n => n.sub !== id); else store.nodes.forEach(n => { if (n.sub === id) delete n.sub; });
+  save(); return true;
+});
+ipcMain.handle('share', async (_, id) => {
+  const n = store.nodes.find(x => x.id === id); if (!n) return null;
+  const s = shareText(n); let qr = null;
+  if (s.kind === 'link' && QR) { try { qr = await QR.toDataURL(s.text, { margin: 1, width: 300, errorCorrectionLevel: 'L' }); } catch { /* too long */ } }
+  return { ...s, qr, name: n.name };
+});
+ipcMain.handle('saveText', async (_, name, text, ext) => {
+  const r = await dialog.showSaveDialog(win, { defaultPath: String(name).replace(/[\\/:*?"<>|]/g, '_') + ext });
+  if (r.canceled || !r.filePath) return false; fs.writeFileSync(r.filePath, String(text)); return true;
+});
+ipcMain.handle('exportAll', async () => {
+  const r = await dialog.showSaveDialog(win, { defaultPath: 'parvaz-backup.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
+  if (r.canceled || !r.filePath) return false;
+  fs.writeFileSync(r.filePath, JSON.stringify({ v: 2, nodes: store.nodes, subs: store.subs }, null, 1)); return true;
+});
+ipcMain.handle('importBackup', async () => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] });
+  if (r.canceled) return { ok: true, added: 0, dup: 0, invalid: 0, needAuth: [] };
+  try {
+    const j = JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8')), list = (Array.isArray(j.nodes) ? j.nodes : []).filter(n => n && ALL.includes(n.type) && typeof n.server === 'string');
+    const idMap = new Map(); list.forEach(n => { idMap.set(n.id, n); delete n.sub; });
+    const res = addNodes(list);
+    list.forEach(n => { if (n.type === 'relay') n.chain = (n.chain || []).map(x => (idMap.get(x) || {}).id).filter(Boolean); });
+    for (const s of Array.isArray(j.subs) ? j.subs : []) if (s && /^https?:\/\//.test(s.url) && !store.subs.some(x => x.url === s.url)) store.subs.push({ id: crypto.randomUUID(), url: s.url, name: s.name || s.url, updated: 0, count: 0 });
+    save(); return { ok: true, ...res, invalid: 0, needAuth: [] };
+  } catch { return { ok: false, err: 'badBackup' }; }
 });
 
 // ---------- manual entry (form) ----------
@@ -262,19 +426,27 @@ const SS_METHODS = ['aes-128-gcm', 'aes-192-gcm', 'aes-256-gcm', 'chacha20-ietf-
 const ALL = ['vless', 'vmess', 'trojan', 'shadowsocks', 'socks', 'http', 'hysteria2', 'hysteria', 'tuic', 'anytls', 'ssh', 'wireguard', 'openvpn', 'relay', 'ikev2', 'l2tp', 'sstp', 'pptp'];
 const bad = err => ({ ok: false, err });
 const mbps = v => { const x = parseInt(v, 10); return x > 0 && x <= 100000 ? x : undefined; };
-function finish(n) { addNodes([n]); return { ok: true, needAuth: n.type === 'openvpn' && n.needAuth ? [n.id] : [] }; }
 
 ipcMain.handle('manual', (_, f) => {
   f = f || {};
+  const editId = f.id ? S(f.id, 64) : null, oldIdx = editId ? store.nodes.findIndex(x => x.id === editId) : -1;
+  const finish = n => {
+    if (oldIdx >= 0) {
+      const old = store.nodes[oldIdx]; n.id = old.id;
+      if (n.type === 'openvpn' && !n.files && old.files) n.files = old.files;
+      store.nodes[oldIdx] = n; save(); return { ok: true, needAuth: n.type === 'openvpn' && n.needAuth ? [n.id] : [] };   // edited servers are detached from their subscription
+    }
+    const r = addNodes([n]); return { ok: true, needAuth: n.type === 'openvpn' && n.needAuth ? r.ids : [], dup: r.dup };
+  };
   const type = pick(S(f.type, 20), ALL);
   if (!type) return bad('errServer');
   const name = S(f.name, 100);
   if (type === 'openvpn') {
-    const n = parseOvpn(S(f.config, 300000), name || 'OpenVPN');
+    const n = ovpnNode(S(f.config, 300000), name || 'OpenVPN', null);
     if (!n) return bad('errOvpn');
     if (!name) n.name = n.server;
-    n.user = S(f.user, 256) || undefined; n.pass = S(f.pass, 256) || undefined;
-    if (n.user) n.needAuth = false;
+    n.user = S(f.user, 256) || n.user; n.pass = S(f.pass, 256) || n.pass;
+    n.needAuth = /^\s*auth-user-pass\s*$/m.test(n.config) && !n.user;
     return finish(n);
   }
   if (type === 'relay') {
@@ -322,10 +494,10 @@ ipcMain.handle('manual', (_, f) => {
       break;
     case 'hysteria2':
       n.password = S(f.password, 256); if (!n.password) return bad('errPass');
-      n.obfsPassword = S(f.obfsPassword, 256) || undefined; n.up = mbps(f.up); n.down = mbps(f.down); tlsF();
+      n.obfsPassword = S(f.obfsPassword, 256) || undefined; n.up = mbps(f.up); n.down = mbps(f.down); n.ports = S(f.ports, 60) || undefined; tlsF();
       break;
     case 'hysteria':
-      n.auth = S(f.auth, 256) || undefined; n.obfs = S(f.obfs, 256) || undefined; n.up = mbps(f.up); n.down = mbps(f.down); tlsF();
+      n.auth = S(f.auth, 256) || undefined; n.obfs = S(f.obfs, 256) || undefined; n.up = mbps(f.up); n.down = mbps(f.down); n.ports = S(f.ports, 60) || undefined; tlsF();
       break;
     case 'tuic':
       n.uuid = S(f.uuid, 64); if (!UUID.test(n.uuid)) return bad('errUuid');
@@ -356,7 +528,7 @@ ipcMain.handle('manual', (_, f) => {
   return finish(n);
 });
 
-ipcMain.handle('creds', (_, id, user, pass) => { const n = store.nodes.find(x => x.id === id); if (n) { n.user = user; n.pass = pass; save(); } });
+ipcMain.handle('creds', (_, id, user, pass) => { const n = store.nodes.find(x => x.id === id); if (n) { n.user = S(user, 256); n.pass = S(pass, 256); save(); } });
 ipcMain.handle('remove', async (_, id) => {
   if (status.id === id && status.state !== 'idle') await disconnect();
   store.nodes = store.nodes.filter(n => n.id !== id);
@@ -366,38 +538,51 @@ ipcMain.handle('remove', async (_, id) => {
 ipcMain.handle('ping', (_, id) => { const n = store.nodes.find(x => x.id === id); if (!n) return -1; return NOPING.includes(n.type) ? -2 : tcpPing(n.server, n.port); });
 ipcMain.handle('connect', (_, id) => connect(id));
 ipcMain.handle('disconnect', () => disconnect());
-ipcMain.handle('restore', () => { ksOff(true); lanOff(true); setSysProxy(false, 0, true); log('Network restored'); });
+ipcMain.handle('restore', () => { ksOff(true); lanOff(true); setSysProxy(false, 0, true); setStatus('idle'); log('Network restored'); });
 ipcMain.handle('settings', (_, s) => {
   const o = store.settings, port = n => Number.isInteger(n) && n >= 1024 && n <= 65535;
-  if (['fa', 'en'].includes(s.lang)) o.lang = s.lang;
+  if (['fa', 'en'].includes(s.lang)) { o.lang = s.lang; rebuildTray(); }
   if (['proxy', 'tun'].includes(s.mode)) o.mode = s.mode;
   if (port(s.port) && s.port !== o.lanPort) o.port = s.port;
   if (port(s.lanPort) && s.lanPort !== o.port) o.lanPort = s.lanPort;
-  for (const k of ['killSwitch', 'bypassLan', 'shareLan']) if (typeof s[k] === 'boolean') o[k] = s[k];
+  for (const k of ['killSwitch', 'bypassLan', 'shareLan', 'bypassIr', 'closeToTray', 'startMinimized', 'autoConnect', 'autoReconnect', 'autoUpdateSubs'])
+    if (typeof s[k] === 'boolean') o[k] = s[k];
+  if (typeof s.autostart === 'boolean') { o.autostart = s.autostart; setAutostart(s.autostart); }
   for (const k of ['lanUser', 'lanPass']) if (typeof s[k] === 'string') o[k] = s[k].replace(/[\x00-\x1f]/g, '').slice(0, 64);
+  for (const k of ['directList', 'bypassApps']) if (typeof s[k] === 'string') o[k] = s[k].replace(/[^\x09\x0a\x0d\x20-\x7e]/g, '').slice(0, 4000);
   if (['1.1.1.1', '8.8.8.8', '9.9.9.9', '94.140.14.14'].includes(s.dns)) o.dns = s.dns;
+  if (['system', '1.1.1.1', '8.8.8.8', '9.9.9.9'].includes(s.bootstrapDns)) o.bootstrapDns = s.bootstrapDns;
+  if (['mixed', 'system', 'gvisor'].includes(s.tunStack)) o.tunStack = s.tunStack;
   if (store.nodes.some(n => n.id === s.last)) o.last = s.last;
   save(); return o;
 });
 
 function createWindow() {
+  const w = store.window || {}, hidden = process.argv.includes('--autostart') && store.settings.startMinimized && !!tray;
   win = new BrowserWindow({
-    width: 1120, height: 760, minWidth: 940, minHeight: 660, backgroundColor: '#090d1a', title: 'Parvaz',
+    width: w.width || 1120, height: w.height || 760, x: w.x, y: w.y, minWidth: 400, minHeight: 540, backgroundColor: '#090d1a', title: 'Parvaz', icon: iconPath, show: !hidden,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
+  if (w.max) win.maximize();
   win.setMenu(null);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', e => e.preventDefault());
   win.webContents.on('before-input-event', (_, i) => { if (i.type === 'keyDown' && i.key === 'F12') win.webContents.toggleDevTools(); });
+  win.on('close', e => {
+    store.window = { ...win.getNormalBounds(), max: win.isMaximized() }; try { save(); } catch { /* */ }
+    if (!quitting && store.settings.closeToTray && tray) { e.preventDefault(); win.hide(); }
+  });
 }
 
-app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
-app.on('before-quit', () => { disconnect(true); });
-app.on('window-all-closed', () => app.quit());
+app.on('second-instance', showWin);
+app.on('before-quit', () => { quitting = true; disconnect(true); });
+app.on('window-all-closed', () => { if (quitting || !tray) app.quit(); });
 app.whenReady().then(() => {
   load();
   if (fs.existsSync(ksFlag)) ksOff(true);   // recover from a crash: never leave the user offline
   lanOff(); setSysProxy(false);
-  createWindow();
+  createTray(); createWindow();
+  if (store.settings.autoUpdateSubs && store.subs.length) setTimeout(() => updateAllSubs().then(() => send('refresh')), 4000);
+  if (store.settings.autoConnect && store.settings.last) setTimeout(() => connect(store.settings.last), 2500);
 });

@@ -23,14 +23,19 @@ function tlsReq(n, defAlpn) {
 }
 
 function transportOf(n) {
-  const h = n.host || undefined;
-  switch (n.net) {
-    case 'ws': return { type: 'ws', path: n.path || '/', headers: h ? { Host: h } : undefined };
+  const h = n.host || undefined, net = (n.net || '').toLowerCase();
+  switch (net) {
+    case '': case 'tcp': return undefined;
+    case 'ws': {
+      const t = { type: 'ws', headers: h ? { Host: h } : undefined }, p = n.path || '/', m = p.match(/^(.*?)\?(?:.*&)?ed=(\d+)/);
+      if (m) { t.path = m[1] || '/'; t.max_early_data = +m[2]; t.early_data_header_name = 'Sec-WebSocket-Protocol'; } else t.path = p;
+      return t;
+    }
     case 'grpc': return { type: 'grpc', service_name: n.path || '' };
     case 'httpupgrade': return { type: 'httpupgrade', path: n.path || '/', host: h };
     case 'h2': case 'http': return { type: 'http', path: n.path || '/', host: h ? h.split(',') : undefined };
   }
-  return undefined;
+  throw new Error('UNSUPPORTED:' + net);   // xhttp, kcp, quic... are not available in sing-box
 }
 
 const hop = n => (n.ports ? { server_ports: [String(n.ports).replace('-', ':')] } : {});
@@ -61,13 +66,28 @@ function wgEndpoint(n) {
     peers: [{ address: n.server, port: n.port, public_key: n.publicKey, pre_shared_key: n.psk || undefined, allowed_ips: ['0.0.0.0/0', '::/0'] }] };
 }
 
+// split-routing helpers -------------------------------------------------
+function directRules(s) {
+  const dom = [], cidr = [];
+  if (s.bypassIr) dom.push('ir');
+  for (const raw of String(s.directList || '').split(/[\s,;]+/)) {
+    const x = raw.trim().toLowerCase(); if (!x) continue;
+    if (/^[0-9a-f:.]+\/\d{1,3}$/.test(x)) cidr.push(x);
+    else if (/^\d{1,3}(\.\d{1,3}){3}$/.test(x)) cidr.push(x + '/32');
+    else if (/^[a-z0-9*._-]+$/.test(x)) dom.push(x.replace(/^\*?\./, ''));
+  }
+  const apps = String(s.bypassApps || '').split(/[\r\n,;]+/).map(a => a.trim()).filter(a => /^[\w .()-]+\.exe$/i.test(a));
+  return { dom, cidr, apps };
+}
+
 function buildSingbox(n, s, all = []) {
+  const boot = !s.bootstrapDns || s.bootstrapDns === 'system' ? { type: 'local', tag: 'bootstrap' } : { type: 'https', tag: 'bootstrap', server: s.bootstrapDns };
   const cfg = {
     log: { level: 'info', timestamp: false },
     dns: {
       servers: [
         { type: 'https', tag: 'remote', server: s.dns || '1.1.1.1', detour: 'proxy' }, // all lookups go through the tunnel
-        { type: 'https', tag: 'bootstrap', server: '8.8.8.8' }                          // only resolves the VPN server's own hostname (encrypted DoH)
+        boot                                                                            // only resolves the VPN server's own hostname
       ],
       final: 'remote', strategy: 'prefer_ipv4'
     },
@@ -94,11 +114,17 @@ function buildSingbox(n, s, all = []) {
       cfg.outbounds.push(o);
     });
   } else cfg.outbounds.push(outbound(n));
+
+  const d = directRules(s), r = cfg.route.rules;
   if (s.mode === 'tun') {
     // IPv4 + IPv6 both enter the tunnel: no IPv6 leak. strict_route blocks DNS/route bypass on Windows.
-    cfg.inbounds.push({ type: 'tun', tag: 'tun-in', address: [TUN_V4, TUN_V6], auto_route: true, strict_route: true, stack: 'mixed' });
-    if (s.bypassLan) cfg.route.rules.push({ ip_is_private: true, outbound: 'direct' });
+    cfg.inbounds.push({ type: 'tun', tag: 'tun-in', address: [TUN_V4, TUN_V6], auto_route: true, strict_route: true,
+      stack: ['mixed', 'system', 'gvisor'].includes(s.tunStack) ? s.tunStack : 'mixed' });
+    if (d.apps.length) { cfg.route.find_process = true; r.push({ process_name: d.apps, outbound: 'direct' }); }
+    if (s.bypassLan) r.push({ ip_is_private: true, outbound: 'direct' });
   }
+  if (d.dom.length) { r.push({ domain_suffix: d.dom, outbound: 'direct' }); cfg.dns.rules = [{ domain_suffix: d.dom, server: 'bootstrap' }]; }
+  if (d.cidr.length) r.push({ ip_cidr: d.cidr, outbound: 'direct' });
   return cfg;
 }
 

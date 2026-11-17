@@ -2,33 +2,49 @@
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:">
 <title>Parvaz</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body data-state="idle">
+<svg class="sprite" aria-hidden="true">
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5.5" r="2.6"/><circle cx="6" cy="12" r="2.6"/><circle cx="18" cy="18.5" r="2.6"/><path d="M8.3 10.8l7.4-4.1M8.3 13.2l7.4 4.1"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v5h-5"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24"><path d="M7 5v14m0 0-3-3m3 3 3-3M17 19V5m0 0-3 3m3-3 3 3"/></symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6L13 3z"/></symbol>
+</svg>
 <div class="app">
   <header class="top">
-    <div class="brand"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M3 12.5 21 4l-4.6 16-4.9-5.1L3 12.5z" fill="currentColor"/><path d="m11.5 14.9 9.5-10.9" stroke="#090d1a" stroke-width="1.4" fill="none"/></svg><span data-i="appName"></span></div>
-    <div class="tools"><button id="lang" class="ghost"></button><button id="openSettings" class="ghost" data-i="settings"></button></div>
+    <div class="brand"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M3 12.5 21 4l-4.6 16-4.9-5.1L3 12.5z" fill="currentColor"/></svg><span data-i="appName"></span></div>
+    <div class="tools"><button id="lang" class="ghost"></button><button id="openSettings" class="ghost" data-title="settings"><svg class="ic"><use href="#i-gear"/></svg><span class="lbl" data-i="settings"></span></button></div>
   </header>
   <main>
     <section class="panel card">
-      <div class="orb"><svg viewBox="0 0 24 24" width="50" height="50" aria-hidden="true"><path d="M3 12.5 21 4l-4.6 16-4.9-5.1L3 12.5z" fill="currentColor"/></svg></div>
-      <div class="stateText" id="stateText"></div>
-      <div class="timer" id="timer" dir="ltr"></div>
-      <div class="who" id="who"></div>
-      <div class="chip" id="lanChip" dir="ltr" hidden></div>
+      <div class="orb"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12.5 21 4l-4.6 16-4.9-5.1L3 12.5z" fill="currentColor"/></svg></div>
+      <div class="info">
+        <div class="stateText" id="stateText"></div>
+        <div class="timer" id="timer" dir="ltr"></div>
+        <div class="who" id="who"></div>
+        <div class="chip" id="lanChip" dir="ltr" hidden></div>
+      </div>
       <div class="seg" id="seg"><button data-mode="proxy" data-i="modeProxy"></button><button data-mode="tun" data-i="modeTun"></button></div>
       <p class="hint" id="modeHint"></p>
       <button id="main" class="primary"></button>
       <p class="msg" id="msg" role="status"></p>
+      <button id="restoreNow" class="ghost small" data-i="restoreNow" hidden></button>
     </section>
     <section class="right">
       <div class="dash card">
         <div class="speeds">
-          <div class="sp dn"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 4v13m0 0-5-5m5 5 5-5" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b id="vDown" dir="ltr">0 B/s</b><small data-i="download"></small></div></div>
-          <div class="sp up"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 20V7m0 0-5 5m5-5 5 5" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b id="vUp" dir="ltr">0 B/s</b><small data-i="upload"></small></div></div>
+          <div class="sp dn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v13m0 0-5-5m5 5 5-5" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b id="vDown" dir="ltr">0 B/s</b><small data-i="download"></small></div></div>
+          <div class="sp up"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V7m0 0-5 5m5-5 5 5" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b id="vUp" dir="ltr">0 B/s</b><small data-i="upload"></small></div></div>
         </div>
         <svg id="graph" viewBox="0 0 300 80" preserveAspectRatio="none" aria-hidden="true">
           <defs><linearGradient id="gArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="s1"/><stop offset="1" class="s2"/></linearGradient></defs>
@@ -45,7 +61,16 @@
         </div>
       </div>
       <div class="list">
-        <div class="listHead"><h2 data-i="servers"></h2><div class="row"><button id="pingAll" class="ghost" data-i="testAll"></button><button id="add" class="solid" data-i="add"></button></div></div>
+        <div class="listHead">
+          <h2><span data-i="servers"></span> <em id="count"></em></h2>
+          <div class="lh-tools">
+            <label class="search"><svg class="ic"><use href="#i-search"/></svg><input id="q" type="search" data-p="search" autocomplete="off"></label>
+            <button id="sortBtn" class="icon" data-title="sort"><svg class="ic"><use href="#i-sort"/></svg></button>
+            <button id="pingAll" class="icon" data-title="testAll"><svg class="ic"><use href="#i-zap"/></svg></button>
+            <button id="subsBtn" class="icon" data-title="refreshSubs" hidden><svg class="ic"><use href="#i-refresh"/></svg></button>
+            <button id="add" class="solid"><svg class="ic"><use href="#i-plus"/></svg><span class="lbl" data-i="add"></span></button>
+          </div>
+        </div>
         <ul id="nodes"></ul>
         <div id="empty" class="empty"><b data-i="emptyTitle"></b><span data-i="emptyBody"></span><button id="addBig" class="solid" data-i="add"></button></div>
       </div>
@@ -55,58 +80,106 @@
 <div id="toast" class="toast" hidden></div>
 
 <dialog id="dlgAdd">
-  <h3 data-i="addTitle"></h3>
-  <div class="seg tabs" id="addTabs"><button data-tab="link" class="on" data-i="tabLink"></button><button data-tab="manual" data-i="tabManual"></button></div>
-  <div id="paneLink">
-    <textarea id="addText" rows="6" dir="ltr" data-p="addPlaceholder" placeholder=""></textarea>
-    <div class="row end"><button id="addGo" class="solid" data-i="addBtn"></button></div>
-    <hr>
-    <button id="addFile" class="ghost wide" data-i="importFile"></button>
-    <div class="row"><input id="subUrl" type="text" dir="ltr" data-p="subPlaceholder" placeholder=""><button id="subGo" class="ghost" data-i="subBtn"></button></div>
+  <h3 id="addHead"></h3>
+  <div class="seg tabs" id="addTabs"><button data-tab="link" class="on" data-i="tabSmart"></button><button data-tab="manual" data-i="tabManual"></button></div>
+  <div class="dbody">
+    <div id="paneLink">
+      <textarea id="addText" rows="6" dir="ltr" data-p="addPlaceholder" placeholder="" spellcheck="false"></textarea>
+      <div class="detect" id="detect"></div>
+      <div class="row wrap"><button id="addPaste" class="ghost small" data-i="paste"></button><button id="addFile" class="ghost small" data-i="importFile"></button></div>
+      <p class="hint left" data-i="dropHint"></p>
+    </div>
+    <div id="paneManual" hidden>
+      <label class="fld"><span data-i="protocol"></span>
+        <select id="mProto" dir="ltr">
+          <optgroup label="Proxy">
+            <option value="vless">VLESS</option><option value="vmess">VMess</option><option value="trojan">Trojan</option>
+            <option value="shadowsocks">Shadowsocks</option><option value="socks">SOCKS5</option><option value="http">HTTP / HTTPS</option>
+            <option value="hysteria2">Hysteria2</option><option value="hysteria">Hysteria</option><option value="tuic">TUIC</option><option value="anytls">AnyTLS</option>
+            <option value="ssh">SSH</option>
+          </optgroup>
+          <optgroup label="VPN"><option value="wireguard">WireGuard</option><option value="openvpn">OpenVPN</option></optgroup>
+          <optgroup label="Chain"><option value="relay">Relay</option></optgroup>
+          <optgroup label="Windows"><option value="ikev2">IKEv2</option><option value="l2tp">L2TP/IPsec</option><option value="sstp">SSTP</option><option value="pptp">PPTP</option></optgroup>
+        </select></label>
+      <div id="mFields"></div>
+    </div>
   </div>
-  <div id="paneManual" hidden>
-    <label class="fld"><span data-i="protocol"></span>
-      <select id="mProto" dir="ltr">
-        <option value="vless">VLESS</option><option value="vmess">VMess</option><option value="trojan">Trojan</option>
-        <option value="shadowsocks">Shadowsocks</option><option value="socks">SOCKS5</option><option value="http">HTTP / HTTPS</option>
-        <option value="hysteria2">Hysteria2</option><option value="hysteria">Hysteria</option><option value="tuic">TUIC</option><option value="anytls">AnyTLS</option>
-        <option value="ssh">SSH</option><option value="wireguard">WireGuard</option><option value="openvpn">OpenVPN</option>
-        <option value="relay">Relay (chain)</option>
-        <option value="ikev2">IKEv2 (Windows)</option><option value="l2tp">L2TP/IPsec (Windows)</option><option value="sstp">SSTP (Windows)</option><option value="pptp">PPTP (Windows)</option>
-      </select></label>
-    <div id="mFields"></div>
-    <div class="row end"><button id="mSave" class="solid" data-i="saveServer"></button></div>
+  <div class="row end foot"><button class="ghost" data-close data-i="close"></button><button id="addGo" class="solid"></button><button id="mSave" class="solid" data-i="saveServer" hidden></button></div>
+</dialog>
+
+<dialog id="dlgShare">
+  <h3><span data-i="share"></span> — <span id="shName"></span></h3>
+  <div class="dbody">
+    <img id="shQr" alt="QR" hidden>
+    <textarea id="shText" rows="6" dir="ltr" readonly spellcheck="false"></textarea>
+    <p class="mnote" data-i="shareWarn"></p>
   </div>
-  <div class="row end"><button class="ghost" data-close data-i="close"></button></div>
+  <div class="row end foot"><button class="ghost" data-close data-i="close"></button><button id="shSave" class="ghost" data-i="saveFile" hidden></button><button id="shCopy" class="solid"><svg class="ic"><use href="#i-copy"/></svg><span data-i="copy"></span></button></div>
 </dialog>
 
 <dialog id="dlgCred">
   <h3 data-i="credTitle"></h3>
-  <label class="fld"><span data-i="user"></span><input id="cUser" type="text" dir="ltr" autocomplete="off"></label>
-  <label class="fld"><span data-i="pass"></span><input id="cPass" type="password" dir="ltr" autocomplete="off"></label>
-  <div class="row end"><button class="ghost" data-close data-i="close"></button><button id="credSave" class="solid" data-i="save"></button></div>
+  <div class="dbody">
+    <label class="fld"><span data-i="user"></span><input id="cUser" type="text" dir="ltr" autocomplete="off"></label>
+    <label class="fld"><span data-i="pass"></span><input id="cPass" type="password" dir="ltr" autocomplete="off"></label>
+  </div>
+  <div class="row end foot"><button class="ghost" data-close data-i="close"></button><button id="credSave" class="solid" data-i="saveConnect"></button></div>
 </dialog>
 
 <dialog id="dlgSet">
   <h3 data-i="settings"></h3>
-  <div class="setBody">
-    <label class="fld"><span data-i="port"></span><input id="sPort" type="number" min="1024" max="65535" dir="ltr"></label>
-    <label class="fld"><span data-i="dns"></span><select id="sDns" dir="ltr"><option>1.1.1.1</option><option>8.8.8.8</option><option>9.9.9.9</option><option>94.140.14.14</option></select></label>
-    <label class="chk"><input id="sKs" type="checkbox"><span><b data-i="killSwitch"></b><small data-i="killSwitchHint"></small></span></label>
-    <label class="chk"><input id="sLan" type="checkbox"><span><b data-i="bypassLan"></b></span></label>
-    <div class="group">
-      <label class="chk"><input id="sShare" type="checkbox"><span><b data-i="lanShare"></b><small data-i="lanShareHint"></small></span></label>
+  <div class="seg tabs scroll" id="setTabs">
+    <button data-tab="general" class="on" data-i="sGeneral"></button><button data-tab="conn" data-i="sConn"></button><button data-tab="route" data-i="sRoute"></button>
+    <button data-tab="share" data-i="sShare"></button><button data-tab="data" data-i="sData"></button><button data-tab="logs" data-i="sLogs"></button>
+  </div>
+  <div class="dbody">
+    <div data-pane="general">
+      <label class="fld"><span data-i="language"></span><select data-s="lang" data-k="str" dir="ltr"><option value="fa">فارسی</option><option value="en">English</option></select></label>
+      <label class="chk"><input type="checkbox" data-s="closeToTray" data-k="bool"><span><b data-i="closeToTray"></b><small data-i="closeToTrayHint"></small></span></label>
+      <label class="chk"><input type="checkbox" data-s="autostart" data-k="bool"><span><b data-i="autostart"></b><small data-i="autostartHint"></small></span></label>
+      <label class="chk"><input type="checkbox" data-s="startMinimized" data-k="bool"><span><b data-i="startMinimized"></b></span></label>
+      <label class="chk"><input type="checkbox" data-s="autoConnect" data-k="bool"><span><b data-i="autoConnect"></b><small data-i="autoConnectHint"></small></span></label>
+      <label class="chk"><input type="checkbox" data-s="autoReconnect" data-k="bool"><span><b data-i="autoReconnect"></b><small data-i="autoReconnectHint"></small></span></label>
+    </div>
+    <div data-pane="conn" hidden>
+      <p class="mnote ok" data-i="appliesNext"></p>
+      <label class="fld"><span data-i="mode"></span><select data-s="mode" data-k="str" dir="ltr"><option value="tun">TUN</option><option value="proxy">Proxy</option></select></label>
+      <label class="fld"><span data-i="port"></span><input type="number" data-s="port" data-k="int" min="1024" max="65535" dir="ltr"></label>
+      <label class="fld"><span data-i="tunStack"></span><select data-s="tunStack" data-k="str" dir="ltr"><option value="mixed">mixed</option><option value="system">system</option><option value="gvisor">gvisor</option></select><small class="sub" data-i="tunStackHint"></small></label>
+      <label class="fld"><span data-i="dns"></span><select data-s="dns" data-k="str" dir="ltr"><option>1.1.1.1</option><option>8.8.8.8</option><option>9.9.9.9</option><option>94.140.14.14</option></select></label>
+      <label class="fld"><span data-i="bootstrap"></span><select data-s="bootstrapDns" data-k="str" dir="ltr"><option value="system">System DNS</option><option value="1.1.1.1">DoH 1.1.1.1</option><option value="8.8.8.8">DoH 8.8.8.8</option><option value="9.9.9.9">DoH 9.9.9.9</option></select><small class="sub" data-i="bootstrapHint"></small></label>
+      <label class="chk"><input type="checkbox" data-s="killSwitch" data-k="bool"><span><b data-i="killSwitch"></b><small data-i="killSwitchHint"></small></span></label>
+      <label class="chk"><input type="checkbox" data-s="bypassLan" data-k="bool"><span><b data-i="bypassLan"></b></span></label>
+    </div>
+    <div data-pane="route" hidden>
+      <p class="mnote ok" data-i="appliesNext"></p>
+      <label class="chk"><input type="checkbox" data-s="bypassIr" data-k="bool"><span><b data-i="bypassIr"></b><small data-i="bypassIrHint"></small></span></label>
+      <label class="fld"><span data-i="directList"></span><textarea data-s="directList" data-k="str" rows="4" dir="ltr" placeholder="example.com&#10;192.168.50.0/24" spellcheck="false"></textarea><small class="sub" data-i="directListHint"></small></label>
+      <label class="fld"><span data-i="bypassApps"></span><textarea data-s="bypassApps" data-k="str" rows="3" dir="ltr" placeholder="steam.exe&#10;chrome.exe" spellcheck="false"></textarea><small class="sub" data-i="bypassAppsHint"></small></label>
+    </div>
+    <div data-pane="share" hidden>
+      <label class="chk"><input type="checkbox" data-s="shareLan" data-k="bool"><span><b data-i="lanShare"></b><small data-i="lanShareHint"></small></span></label>
       <div id="shareBox">
-        <label class="fld"><span data-i="lanPort"></span><input id="sLanPort" type="number" min="1024" max="65535" dir="ltr"></label>
-        <div class="row"><label class="fld grow"><span data-i="lanUser"></span><input id="sLanUser" type="text" dir="ltr" autocomplete="off"></label><label class="fld grow"><span data-i="lanPass"></span><input id="sLanPass" type="text" dir="ltr" autocomplete="off"></label></div>
+        <label class="fld"><span data-i="lanPort"></span><input type="number" data-s="lanPort" data-k="int" min="1024" max="65535" dir="ltr"></label>
+        <div class="row stack"><label class="fld grow"><span data-i="lanUser"></span><input type="text" data-s="lanUser" data-k="str" dir="ltr" autocomplete="off"></label><label class="fld grow"><span data-i="lanPass"></span><input type="text" data-s="lanPass" data-k="str" dir="ltr" autocomplete="off"></label></div>
         <div class="fld"><span data-i="lanAddr"></span><div id="lanList" class="addr" dir="ltr"></div></div>
       </div>
     </div>
-    <div class="fld"><span data-i="resetUsageHint"></span><button id="resetUsage" class="ghost" data-i="resetUsage"></button></div>
-    <div class="fld"><span data-i="restoreHint"></span><button id="restore" class="ghost" data-i="restore"></button></div>
-    <div class="fld"><span data-i="logs"></span><pre id="logBox" dir="ltr"></pre></div>
+    <div data-pane="data" hidden>
+      <div class="group"><b data-i="subsTitle"></b>
+        <label class="chk"><input type="checkbox" data-s="autoUpdateSubs" data-k="bool"><span><b data-i="autoUpdateSubs"></b></span></label>
+        <div id="subList"></div>
+        <div class="row end"><button id="subUpdAll" class="ghost small" data-i="updateAll"></button></div>
+      </div>
+      <div class="row wrap gap"><button id="exportAll" class="ghost small" data-i="exportAll"></button><button id="importBackup" class="ghost small" data-i="importBackup"></button></div>
+      <p class="hint left" data-i="backupWarn"></p>
+      <div class="fld"><span data-i="resetUsageHint"></span><button id="resetUsage" class="ghost small" data-i="resetUsage"></button></div>
+      <div class="fld"><span data-i="restoreHint"></span><button id="restore" class="ghost small" data-i="restore"></button></div>
+    </div>
+    <div data-pane="logs" hidden><pre id="logBox" dir="ltr"></pre></div>
   </div>
-  <div class="row end"><button class="ghost" data-close data-i="close"></button></div>
+  <div class="row end foot"><button class="ghost" data-close data-i="close"></button></div>
 </dialog>
 <script src="i18n.js"></script>
 <script src="app.js"></script>

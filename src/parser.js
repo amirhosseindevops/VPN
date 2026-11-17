@@ -72,11 +72,17 @@ function parseLink(line) {
   return null;
 }
 
-function parseText(text) {
-  text = text.trim();
-  if (!/:\/\//.test(text)) { try { text = b64d(text.replace(/\s/g, '')); } catch { /* keep */ } }
-  return text.split(/\r?\n/).map(parseLink).filter(n => n && n.server && n.port);
+function parseTextEx(text) {
+  text = String(text || '').trim();
+  if (!/:\/\//.test(text)) { try { const d = b64d(text.replace(/\s/g, '')); if (/:\/\//.test(d)) text = d; } catch { /* keep */ } }
+  const nodes = []; let invalid = 0;
+  for (const l of text.split(/\r?\n/).map(s => s.trim()).filter(s => s && !/^(#|\/\/)/.test(s))) {
+    const n = parseLink(l);
+    if (n && n.server && n.port) nodes.push(n); else invalid++;
+  }
+  return { nodes, invalid };
 }
+const parseText = t => parseTextEx(t).nodes;
 
 function parseWg(text, name) {
   const sec = {}; let cur;
@@ -96,9 +102,9 @@ function parseWg(text, name) {
 }
 
 function parseOvpn(text, name) {
-  const m = text.match(/^\s*remote\s+(\S+)\s+(\d+)/m);
+  const m = text.match(/^\s*remote\s+(\S+)(?:\s+(\d+))?/m);
   if (!m) return null;
-  return { type: 'openvpn', name, server: m[1], port: +m[2], config: text, needAuth: /^\s*auth-user-pass\s*$/m.test(text) };
+  return { type: 'openvpn', name, server: m[1], port: +m[2] || 1194, config: text, needAuth: /^\s*auth-user-pass\s*$/m.test(text) };
 }
 
-module.exports = { parseText, parseWg, parseOvpn };
+module.exports = { parseText, parseTextEx, parseWg, parseOvpn };
