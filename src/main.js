@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, safeStorage, clipboard, Tray, Menu, nativeImage, net: eNet } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, safeStorage, clipboard, shell, Tray, Menu, nativeImage, net: eNet } = require('electron');
 const path = require('path'), fs = require('fs'), net = require('net'), os = require('os'), http = require('http'), crypto = require('crypto');
 const { spawn, execFile, execFileSync } = require('child_process');
 const { parseTextEx, parseWg, parseOvpn } = require('./parser');
@@ -21,7 +21,7 @@ const defaults = {
   lang: 'fa', mode: 'tun', port: 2080, killSwitch: true, bypassLan: true, dns: '1.1.1.1', bootstrapDns: 'system', tunStack: 'mixed', last: null,
   shareLan: false, lanPort: 2081, lanUser: '', lanPass: '',
   bypassIr: false, directList: '', bypassApps: '',
-  closeToTray: true, startMinimized: false, autostart: false, autoConnect: false, autoReconnect: true, autoUpdateSubs: true
+  openvpnPath: '', closeToTray: true, startMinimized: false, autostart: false, autoConnect: false, autoReconnect: true, autoUpdateSubs: true
 };
 const NATIVE = { ikev2: 'Ikev2', l2tp: 'L2tp', sstp: 'Sstp', pptp: 'Pptp' };   // Windows built-in VPN client
 const opt = { windowsHide: true, stdio: 'ignore' };
@@ -180,8 +180,18 @@ function run(exe, args, okRe, failRe, ms) {
   });
 }
 function findOpenVPN() {
-  const pf = [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean);
-  return [...pf.map(p => path.join(p, 'OpenVPN', 'bin', 'openvpn.exe')), path.join(coreDir, 'openvpn', 'openvpn.exe')].find(f => fs.existsSync(f));
+  const c = [], env = process.env;
+  if (store.settings.openvpnPath) c.push(store.settings.openvpnPath);
+  for (const key of ['HKLM\\SOFTWARE\\OpenVPN', 'HKLM\\SOFTWARE\\WOW6432Node\\OpenVPN']) {
+    try { const m = execFileSync('reg', ['query', key], { windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).match(/exe_path\s+REG_SZ\s+(.+)/i); if (m) c.push(m[1].trim()); } catch { /* not installed */ }
+  }
+  for (const r of [env.ProgramFiles, env.ProgramW6432, env['ProgramFiles(x86)'], 'C:\\Program Files', 'C:\\Program Files (x86)'].filter(Boolean)) {
+    c.push(path.join(r, 'OpenVPN', 'bin', 'openvpn.exe'));
+    try { for (const d of fs.readdirSync(r)) if (/openvpn/i.test(d)) c.push(path.join(r, d, 'bin', 'openvpn.exe')); } catch { /* */ }
+  }
+  try { execFileSync('where', ['openvpn.exe'], { windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split(/\r?\n/).forEach(l => l.trim() && c.push(l.trim())); } catch { /* not on PATH */ }
+  c.push(path.join(coreDir, 'openvpn', 'openvpn.exe'));
+  return c.find(f => { try { return fs.existsSync(f); } catch { return false; } });
 }
 const ovpnVersion = exe => new Promise(res => execFile(exe, ['--version'], { windowsHide: true, timeout: 8000 }, (e, so) => {
   const m = String(so || '').match(/OpenVPN (\d+)\.(\d+)/); res(m ? [+m[1], +m[2]] : null);
@@ -189,6 +199,7 @@ const ovpnVersion = exe => new Promise(res => execFile(exe, ['--version'], { win
 async function startOpenVPN(n) {
   const exe = findOpenVPN(); if (!exe) throw new Error('OPENVPN_MISSING');
   if (n.needAuth && !n.user) throw new Error('OVPN_NEEDS_AUTH');
+  if (n.needKeyPass && !n.keyPass) throw new Error('OVPN_NEEDS_KEYPASS');
   fs.rmSync(ovpnDir, { recursive: true, force: true }); fs.mkdirSync(ovpnDir, { recursive: true });
   const cfg = path.join(ovpnDir, 'client.ovpn');
   fs.writeFileSync(cfg, n.config);
@@ -199,7 +210,18 @@ async function startOpenVPN(n) {
   if (!/redirect-gateway/.test(n.config)) args.push('--redirect-gateway', 'def1');
   if (ver && (ver[0] > 2 || (ver[0] === 2 && ver[1] >= 6))) args.push('--disable-dco');   // DCO driver breaks many real-world configs
   if (n.user) { const af = path.join(ovpnDir, 'auth.txt'); fs.writeFileSync(af, `${n.user}\n${n.pass || ''}\n`); args.push('--auth-user-pass', af); }
-  await run(exe, args, /Initialization Sequence Completed/, /AUTH_FAILED|Exiting due to fatal error|Options error|TLS Error: TLS key negotiation failed|Cannot open|cannot load/i, 90000);
+  if (n.keyPass) { const kf = path.join(ovpnDir, 'askpass.txt'); fs.writeFileSync(kf, n.keyPass + '\n'); args.push('--askpass', kf); }
+  try {
+    await run(exe, args, /Initialization Sequence Completed/,
+      /AUTH_FAILED|Exiting due to fatal error|Options error|TLS Error: TLS key negotiation failed|Cannot open|cannot load|Enter (Private Key|Pkcs12|Auth Username)|private key password verification failed|bad decrypt|mac verify failure|There are no TAP-Windows|adapters? .*(not found|currently in use)/i, 90000);
+  } catch (e) {
+    const m = String(e.message);
+    if (/Enter (Private Key|Pkcs12)/i.test(m)) throw new Error('OVPN_NEEDS_KEYPASS');
+    if (/Enter Auth Username/i.test(m)) throw new Error('OVPN_NEEDS_AUTH');
+    if (/private key password verification failed|bad decrypt|mac verify failure|Cannot load (private key|PKCS ?12)/i.test(m)) throw new Error('OVPN_KEYPASS');
+    if (/TAP-Windows|adapters? .*(not found|currently in use)|wintun/i.test(m)) throw new Error('OVPN_DRIVER');
+    throw e;
+  }
 }
 
 // IKEv2 / L2TP / SSTP / PPTP through the Windows built-in VPN client. User values go through env vars, never into the script text.
@@ -289,6 +311,7 @@ function ovpnNode(text, name, dir) {
   const p = prepare(text, dir), n = parseOvpn(p.config, name);
   if (!n) return null;
   n.files = Object.keys(p.files).length ? p.files : undefined; n.user = p.user; n.pass = p.pass; n.needAuth = p.needAuth && !p.user;
+  n.keyPass = p.keyPass; n.needKeyPass = p.encrypted && !p.keyPass;
   if (p.warn.length) log('Referenced files not found: ' + p.warn.join(', '));
   return n;
 }
@@ -297,7 +320,7 @@ function importText(text, name, dir) {
   if (looksOvpn(text)) {
     const n = ovpnNode(text, name || 'OpenVPN', dir); if (!n) return { added: 0, dup: 0, invalid: 1, needAuth: [] };
     if (!name) n.name = n.server;
-    const r = addNodes([n]); return { ...r, invalid: 0, needAuth: n.needAuth ? r.ids : [] };
+    const r = addNodes([n]); return { ...r, invalid: 0, needAuth: n.needAuth || n.needKeyPass ? r.ids : [] };
   }
   const { nodes, invalid } = parseTextEx(text);
   return { ...addNodes(nodes), invalid, needAuth: [] };
@@ -434,9 +457,9 @@ ipcMain.handle('manual', (_, f) => {
     if (oldIdx >= 0) {
       const old = store.nodes[oldIdx]; n.id = old.id;
       if (n.type === 'openvpn' && !n.files && old.files) n.files = old.files;
-      store.nodes[oldIdx] = n; save(); return { ok: true, needAuth: n.type === 'openvpn' && n.needAuth ? [n.id] : [] };   // edited servers are detached from their subscription
+      store.nodes[oldIdx] = n; save(); return { ok: true, needAuth: n.type === 'openvpn' && (n.needAuth || n.needKeyPass) ? [n.id] : [] };   // edited servers are detached from their subscription
     }
-    const r = addNodes([n]); return { ok: true, needAuth: n.type === 'openvpn' && n.needAuth ? r.ids : [], dup: r.dup };
+    const r = addNodes([n]); return { ok: true, needAuth: n.type === 'openvpn' && (n.needAuth || n.needKeyPass) ? r.ids : [], dup: r.dup };
   };
   const type = pick(S(f.type, 20), ALL);
   if (!type) return bad('errServer');
@@ -447,6 +470,7 @@ ipcMain.handle('manual', (_, f) => {
     if (!name) n.name = n.server;
     n.user = S(f.user, 256) || n.user; n.pass = S(f.pass, 256) || n.pass;
     n.needAuth = /^\s*auth-user-pass\s*$/m.test(n.config) && !n.user;
+    n.keyPass = S(f.keyPass, 256) || n.keyPass; n.needKeyPass = !!n.needKeyPass && !n.keyPass;
     return finish(n);
   }
   if (type === 'relay') {
@@ -528,7 +552,19 @@ ipcMain.handle('manual', (_, f) => {
   return finish(n);
 });
 
-ipcMain.handle('creds', (_, id, user, pass) => { const n = store.nodes.find(x => x.id === id); if (n) { n.user = S(user, 256); n.pass = S(pass, 256); save(); } });
+ipcMain.handle('creds', (_, id, user, pass, keyPass) => {
+  const n = store.nodes.find(x => x.id === id); if (!n) return;
+  n.user = S(user, 256) || undefined; n.pass = S(pass, 256) || undefined; n.keyPass = S(keyPass, 256) || undefined;
+  if (n.user) n.needAuth = false; if (n.keyPass) n.needKeyPass = false; save();
+});
+ipcMain.handle('ovpnInfo', () => findOpenVPN() || '');
+ipcMain.handle('pickOpenvpn', async () => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'openvpn.exe', extensions: ['exe'] }] });
+  if (r.canceled) return '';
+  if (!/openvpn\.exe$/i.test(r.filePaths[0])) return 'bad';
+  store.settings.openvpnPath = r.filePaths[0]; save(); return r.filePaths[0];
+});
+ipcMain.handle('openLink', (_, u) => { if (u === 'https://openvpn.net/community-downloads/') { shell.openExternal(u); return true; } return false; });
 ipcMain.handle('remove', async (_, id) => {
   if (status.id === id && status.state !== 'idle') await disconnect();
   store.nodes = store.nodes.filter(n => n.id !== id);

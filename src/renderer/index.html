@@ -39,6 +39,7 @@
       <button id="main" class="primary"></button>
       <p class="msg" id="msg" role="status"></p>
       <button id="restoreNow" class="ghost small" data-i="restoreNow" hidden></button>
+      <div class="row wrap center" id="ovpnHelp" hidden><button id="getOvpn" class="solid small" data-i="getOvpn"></button><button id="pickOvpn" class="ghost small" data-i="pickOvpn"></button></div>
     </section>
     <section class="right">
       <div class="dash card">
@@ -123,6 +124,7 @@
   <div class="dbody">
     <label class="fld"><span data-i="user"></span><input id="cUser" type="text" dir="ltr" autocomplete="off"></label>
     <label class="fld"><span data-i="pass"></span><input id="cPass" type="password" dir="ltr" autocomplete="off"></label>
+    <label class="fld"><span data-i="keyPass"></span><input id="cKey" type="password" dir="ltr" autocomplete="off"><small class="sub" data-i="keyPassHint"></small></label>
   </div>
   <div class="row end foot"><button class="ghost" data-close data-i="close"></button><button id="credSave" class="solid" data-i="saveConnect"></button></div>
 </dialog>
@@ -144,6 +146,7 @@
     </div>
     <div data-pane="conn" hidden>
       <p class="mnote ok" data-i="appliesNext"></p>
+      <div class="fld"><span data-i="ovpnPath"></span><div class="row"><input id="ovpnPath" type="text" dir="ltr" readonly><button id="ovpnPick" class="ghost small" data-i="pickOvpn"></button></div><small class="sub" data-i="ovpnPathHint"></small></div>
       <label class="fld"><span data-i="mode"></span><select data-s="mode" data-k="str" dir="ltr"><option value="tun">TUN</option><option value="proxy">Proxy</option></select></label>
       <label class="fld"><span data-i="port"></span><input type="number" data-s="port" data-k="int" min="1024" max="65535" dir="ltr"></label>
       <label class="fld"><span data-i="tunStack"></span><select data-s="tunStack" data-k="str" dir="ltr"><option value="mixed">mixed</option><option value="system">system</option><option value="gvisor">gvisor</option></select><small class="sub" data-i="tunStackHint"></small></label>

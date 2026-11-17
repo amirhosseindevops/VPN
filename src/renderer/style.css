@@ -158,3 +158,5 @@ select option,select optgroup{background:#101733;color:var(--text)}
 }
 @media (max-height:620px) and (min-width:981px){.hint{min-height:0}.panel{gap:6px}}
 .msg{white-space:pre-line}
+
+.row.center{justify-content:center}

@@ -8,12 +8,18 @@ const unq = s => s.replace(/^["']|["']$/g, '');
 
 function prepare(text, dir) {
   const out = [], blocks = [], files = {}, warn = [];
-  let user, pass, open = null;
+  let user, pass, keyPass, askBare = false, open = null;
   for (const raw of String(text).replace(/\r\n?/g, '\n').split('\n')) {
     const line = raw.trim();
     if (open) { out.push(raw); if (line.toLowerCase() === `</${open}>`) open = null; continue; }
     const ob = line.match(/^<([\w-]+)>$/); if (ob) { open = ob[1].toLowerCase(); out.push(raw); continue; }
     if (DROP.test(line)) continue;
+    const ap = line.match(/^askpass(?:\s+("[^"]+"|'[^']+'|\S+))?\s*$/i);
+    if (ap) {   // the key password lives in a separate file (or is asked interactively); we feed it through --askpass ourselves
+      if (ap[1] && dir) { try { keyPass = fs.readFileSync(path.isAbsolute(unq(ap[1])) ? unq(ap[1]) : path.join(dir, unq(ap[1])), 'utf8').split(/\r?\n/)[0].trim(); } catch { warn.push(unq(ap[1])); } }
+      if (!keyPass) askBare = true;
+      continue;
+    }
     let m = line.match(TEXT);
     if (m) {
       const tag = m[1].toLowerCase(), rel = unq(m[2]);
@@ -43,6 +49,7 @@ function prepare(text, dir) {
     out.push(raw);
   }
   const config = out.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n' + (blocks.length ? '\n' + blocks.join('\n') + '\n' : '');
-  return { config, files, user, pass, needAuth: /^\s*auth-user-pass\s*$/m.test(config), warn };
+  const encrypted = askBare || /-----BEGIN ENCRYPTED PRIVATE KEY-----|Proc-Type:\s*4,\s*ENCRYPTED/i.test(config);
+  return { config, files, user, pass, keyPass, encrypted, needAuth: /^\s*auth-user-pass\s*$/m.test(config), warn };
 }
 module.exports = { prepare };

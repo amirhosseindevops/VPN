@@ -17,7 +17,7 @@ const both = o => `↓ ${fmt(o.down)}   ↑ ${fmt(o.up)}`;
 function toast(msg) { const e = $('#toast'); e.textContent = msg; e.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => e.hidden = true, 3000); }
 function errText(m) {
   m = String(m || '');
-  const map = { OPENVPN_MISSING: 'ovpnMissing', CORE_MISSING: 'coreMissing', CLOSED: 'ksNote', RELAY_INVALID: 'RELAY_INVALID', OVPN_NEEDS_AUTH: 'ovpnNeedsAuth', PORT_BUSY: 'portBusy' };
+  const map = { OVPN_NEEDS_KEYPASS: 'ovpnNeedsKeyPass', OVPN_KEYPASS: 'ovpnKeyPass', OVPN_DRIVER: 'ovpnDriver', OPENVPN_MISSING: 'ovpnMissing', CORE_MISSING: 'coreMissing', CLOSED: 'ksNote', RELAY_INVALID: 'RELAY_INVALID', OVPN_NEEDS_AUTH: 'ovpnNeedsAuth', PORT_BUSY: 'portBusy' };
   if (map[m]) return t(map[m]);
   if (/^UNSUPPORTED:/.test(m)) return `${t('unsupported')} (${m.slice(12)})`;
   if (/AUTH_FAILED/.test(m)) return t('ovpnAuth');
@@ -39,7 +39,7 @@ function report(r) {
 }
 function askCreds(id, connect) {
   const n = S.nodes.find(x => x.id === id); credId = id; credConnect = connect;
-  $('#cUser').value = (n && n.user) || ''; $('#cPass').value = (n && n.pass) || '';
+  $('#cUser').value = (n && n.user) || ''; $('#cPass').value = (n && n.pass) || ''; $('#cKey').value = (n && n.keyPass) || '';
   $('#credSave').textContent = t(connect ? 'saveConnect' : 'save'); $('#dlgCred').showModal();
 }
 
@@ -86,6 +86,7 @@ function render() {
   $('#main').disabled = !n && !isLive();
   $('#msg').textContent = st === 'error' ? errText(S.status.message) : '';
   $('#restoreNow').hidden = !(st === 'error' && S.status.ks);
+  $('#ovpnHelp').hidden = !(st === 'error' && S.status.message === 'OPENVPN_MISSING');
   const chip = $('#lanChip'), ip = S.lan[0];
   chip.hidden = !(st === 'connected' && S.status.lanPort && ip && !sys); chip.textContent = `${t('lanChip')}  ${ip}:${S.status.lanPort}`;
   const note = $('#dashNote'); note.hidden = !(st === 'connected' && sys); note.textContent = t('noStats');
@@ -116,6 +117,13 @@ $('#lang').onclick = () => setting({ lang: S.settings.lang === 'fa' ? 'en' : 'fa
 $('#seg').onclick = e => { const b = e.target.closest('button'); if (b && !isLive()) setting({ mode: b.dataset.mode }); };
 $('#main').onclick = () => { if (isLive()) return api.disconnect(); const n = sel(); if (n) api.connect(n.id); };
 $('#restoreNow').onclick = () => api.restore();
+$('#getOvpn').onclick = () => api.openLink('https://openvpn.net/community-downloads/');
+async function pickOvpn() {
+  const p = await api.pickOpenvpn(); if (!p) return;
+  if (p === 'bad') return toast(t('ovpnBadFile'));
+  $('#ovpnPath').value = p; toast(t('saved')); render();
+}
+$('#pickOvpn').onclick = pickOvpn; $('#ovpnPick').onclick = pickOvpn;
 $('#nodes').onclick = async e => {
   const li = e.target.closest('li'); if (!li) return;
   const id = li.dataset.id, n = S.nodes.find(x => x.id === id), act = e.target.closest('[data-act]');
@@ -191,7 +199,7 @@ document.addEventListener('drop', async e => {
   refresh();
 });
 $('#credSave').onclick = async () => {
-  await api.creds(credId, $('#cUser').value, $('#cPass').value); $('#dlgCred').close(); await refresh();
+  await api.creds(credId, $('#cUser').value, $('#cPass').value, $('#cKey').value); $('#dlgCred').close(); await refresh();
   if (credConnect) api.connect(credId);
 };
 
@@ -244,7 +252,8 @@ const SCHEMA = {
   wireguard: [F.name, F.server, F.port, { k: 'privateKey', l: L('کلید خصوصی', 'Private key'), t: 'password' },
     { k: 'address', l: L('آدرس داخلی (Interface Address)', 'Interface address'), t: 'text', ph: '10.0.0.2/32' }, { k: 'publicKey', l: L('کلید عمومی سرور', 'Server public key'), t: 'text' },
     { k: 'psk', l: L('Pre-shared key (اختیاری)', 'Pre-shared key (optional)'), t: 'password' }, { k: 'mtu', l: 'MTU', t: 'number' }],
-  openvpn: [F.name, { k: 'config', l: L('محتوای فایل ovpn.', '.ovpn file contents'), t: 'area', rows: 8 }, { ...F.userO, k: 'user' }, { k: 'pass', l: L('رمز عبور (اختیاری)', 'Password (optional)'), t: 'password' }],
+  openvpn: [F.name, { k: 'config', l: L('محتوای فایل ovpn.', '.ovpn file contents'), t: 'area', rows: 8 }, { ...F.userO, k: 'user' }, { k: 'pass', l: L('رمز عبور (اختیاری)', 'Password (optional)'), t: 'password' },
+    { k: 'keyPass', l: L('رمز کلید خصوصی — Private key password (اگر کلید رمزدار است)', 'Private key password (if the key is encrypted)'), t: 'password' }],
   relay: [F.name, { k: 'hops', l: L('سرورهای زنجیره (ترتیب انتخاب = ترتیب عبور)', 'Chain servers (click order = hop order)'), t: 'hops' }],
   ikev2: [F.name, F.server, F.user, F.pass, SYSNOTE],
   l2tp: [F.name, F.server, F.user, F.pass, { k: 'psk', l: L('کلید از پیش‌اشتراکی IPsec (PSK)', 'IPsec pre-shared key (PSK)'), t: 'password' }, SYSNOTE],
@@ -350,7 +359,7 @@ function showSetTab(x) {
   if (x === 'logs') { const b = $('#logBox'); b.textContent = S.logs.join('\n'); b.scrollTop = b.scrollHeight; }
 }
 $('#setTabs').onclick = e => { const b = e.target.closest('button'); if (b) showSetTab(b.dataset.tab); };
-$('#openSettings').onclick = async () => { S.lan = await api.lan(); fillSettings(); showSetTab('general'); $('#dlgSet').showModal(); };
+$('#openSettings').onclick = async () => { S.lan = await api.lan(); $('#ovpnPath').value = (await api.ovpnInfo()) || t('notFound'); fillSettings(); showSetTab('general'); $('#dlgSet').showModal(); };
 document.querySelectorAll('[data-s]').forEach(el => el.addEventListener('change', async () => {
   const kind = el.dataset.k, v = kind === 'bool' ? el.checked : kind === 'int' ? parseInt(el.value, 10) : el.value;
   await setting({ [el.dataset.s]: v }); fillSettings();
@@ -366,7 +375,7 @@ api.on('status', st => {
   const was = S.status.state; S.status = st;
   if (st.state !== 'connected' && was === 'connected') resetLive();
   render();
-  if (st.state === 'error' && st.id && (st.message === 'OVPN_NEEDS_AUTH' || /AUTH_FAILED/.test(st.message || '')) && !$('#dlgCred').open) askCreds(st.id, true);
+  if (st.state === 'error' && st.id && (['OVPN_NEEDS_AUTH', 'OVPN_NEEDS_KEYPASS', 'OVPN_KEYPASS'].includes(st.message) || /AUTH_FAILED/.test(st.message || '')) && !$('#dlgCred').open) askCreds(st.id, true);
 });
 api.on('stats', s => {
   live = { up: s.up, down: s.down, sUp: s.sUp, sDown: s.sDown }; S.today = s.today; S.total = s.total;
