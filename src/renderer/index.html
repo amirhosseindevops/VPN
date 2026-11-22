@@ -30,15 +30,23 @@
       <div class="orb"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12.5 21 4l-4.6 16-4.9-5.1L3 12.5z" fill="currentColor"/></svg></div>
       <div class="info">
         <div class="stateText" id="stateText"></div>
+        <div class="stateNote" id="stateNote" hidden></div>
         <div class="timer" id="timer" dir="ltr"></div>
         <div class="who" id="who"></div>
         <div class="chip" id="lanChip" dir="ltr" hidden></div>
       </div>
       <div class="seg" id="seg"><button data-mode="proxy" data-i="modeProxy"></button><button data-mode="tun" data-i="modeTun"></button></div>
       <p class="hint" id="modeHint"></p>
+      <div class="proxybox" id="proxyBox" hidden>
+        <label class="sw"><span data-i="proxyOn"></span><input type="checkbox" id="swProxy"><i></i></label>
+        <label class="sw"><span data-i="sysProxy"></span><input type="checkbox" id="swSys"><i></i></label>
+        <div class="addrs" id="proxyAddr" dir="ltr"></div>
+        <p class="hint" data-i="proxyHowTo"></p>
+      </div>
       <button id="main" class="primary"></button>
       <p class="msg" id="msg" role="status"></p>
       <button id="restoreNow" class="ghost small" data-i="restoreNow" hidden></button>
+      <button id="logBtn" class="ghost small" data-i="showLog" hidden></button>
       <div class="row wrap center" id="ovpnHelp" hidden><button id="getOvpn" class="solid small" data-i="getOvpn"></button><button id="pickOvpn" class="ghost small" data-i="pickOvpn"></button></div>
     </section>
     <section class="right">
@@ -180,7 +188,7 @@
       <div class="fld"><span data-i="resetUsageHint"></span><button id="resetUsage" class="ghost small" data-i="resetUsage"></button></div>
       <div class="fld"><span data-i="restoreHint"></span><button id="restore" class="ghost small" data-i="restore"></button></div>
     </div>
-    <div data-pane="logs" hidden><pre id="logBox" dir="ltr"></pre></div>
+    <div data-pane="logs" hidden><div class="row end gap"><button id="copyLog" class="ghost small" data-i="copyLog"></button></div><pre id="logBox" dir="ltr"></pre></div>
   </div>
   <div class="row end foot"><button class="ghost" data-close data-i="close"></button></div>
 </dialog>

@@ -21,7 +21,7 @@ const defaults = {
   lang: 'fa', mode: 'tun', port: 2080, killSwitch: true, bypassLan: true, dns: '1.1.1.1', bootstrapDns: 'system', tunStack: 'mixed', last: null,
   shareLan: false, lanPort: 2081, lanUser: '', lanPass: '',
   bypassIr: false, directList: '', bypassApps: '',
-  openvpnPath: '', closeToTray: true, startMinimized: false, autostart: false, autoConnect: false, autoReconnect: true, autoUpdateSubs: true
+  openvpnPath: '', systemProxy: false, proxyOn: true, closeToTray: true, startMinimized: false, autostart: false, autoConnect: false, autoReconnect: true, autoUpdateSubs: true
 };
 const NATIVE = { ikev2: 'Ikev2', l2tp: 'L2tp', sstp: 'Sstp', pptp: 'Pptp' };   // Windows built-in VPN client
 const opt = { windowsHide: true, stdio: 'ignore' };
@@ -161,9 +161,9 @@ async function freePort(p, host, avoid = []) {
 }
 
 // ---------- process control ----------
-function run(exe, args, okRe, failRe, ms) {
+function run(exe, args, okRe, failRe, ms, env) {
   return new Promise((resolve, reject) => {
-    const p = spawn(exe, args, { windowsHide: true, cwd: path.dirname(exe) });
+    const p = spawn(exe, args, { windowsHide: true, cwd: path.dirname(exe), env: env || process.env });
     proc = p; let done = false; const tail = [];
     const fin = e => { if (done) return; done = true; clearTimeout(tm); e ? reject(e) : resolve(); };
     const tm = setTimeout(() => fin(new Error(tail.slice(-2).join(' | ') || 'Timeout while connecting')), ms);
@@ -178,6 +178,10 @@ function run(exe, args, okRe, failRe, ms) {
       if (store.settings.autoReconnect && retry < 3 && !quitting) { retry++; setTimeout(() => { if (status.state === 'error' && status.message === 'CLOSED') connect(id, { keepKs: true }); }, 3000 * retry); }
     });
   });
+}
+function killProc() {
+  const p = proc; proc = null;
+  if (p) { try { execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], opt); } catch { /* gone */ } }
 }
 function findOpenVPN() {
   const c = [], env = process.env;
@@ -196,31 +200,62 @@ function findOpenVPN() {
 const ovpnVersion = exe => new Promise(res => execFile(exe, ['--version'], { windowsHide: true, timeout: 8000 }, (e, so) => {
   const m = String(so || '').match(/OpenVPN (\d+)\.(\d+)/); res(m ? [+m[1], +m[2]] : null);
 }));
+// The OpenVPN installer (with its Wintun/TAP drivers) ships inside the app and is installed silently the first time it is needed.
+async function ensureOpenVPN() {
+  let exe = findOpenVPN(); if (exe) return exe;
+  const msi = path.join(coreDir, 'openvpn.msi');
+  if (!fs.existsSync(msi)) throw new Error('OPENVPN_MISSING');
+  log('Installing the bundled OpenVPN components (one time)…');
+  setStatus('connecting', { id: status.id, note: 'ovpnInstalling' });
+  await new Promise((res, rej) => execFile('msiexec', ['/i', msi, '/qn', '/norestart'], { windowsHide: true, timeout: 600000 },
+    e => ((e && ![0, 1641, 3010].includes(e.code)) ? rej(new Error('OVPN_INSTALL_FAILED:' + e.code)) : res())));
+  exe = findOpenVPN(); if (!exe) throw new Error('OPENVPN_MISSING');
+  setStatus('connecting', { id: status.id });
+  return exe;
+}
+function tapctlCreate(exe, drv) {
+  try { execFileSync(path.join(path.dirname(exe), 'tapctl.exe'), ['create', '--hwid', drv === 'wintun' ? 'wintun' : 'root\\tap0901'], { windowsHide: true, stdio: 'ignore', timeout: 30000 }); log('Created a ' + drv + ' adapter'); }
+  catch (e) { log('tapctl: ' + e.message); }
+}
+function mapOvpnError(e) {
+  const m = String(e.message);
+  if (/Enter (Private Key|Pkcs12)/i.test(m)) return new Error('OVPN_NEEDS_KEYPASS');
+  if (/Enter Auth Username/i.test(m)) return new Error('OVPN_NEEDS_AUTH');
+  if (/private key password verification failed|bad decrypt|mac verify failure|Cannot load (private key|PKCS ?12)/i.test(m)) return new Error('OVPN_KEYPASS');
+  if (/TAP-Windows|Wintun|DCO adapters|adapters? .*(not found|currently in use)/i.test(m)) return new Error('OVPN_DRIVER');
+  return e;
+}
 async function startOpenVPN(n) {
-  const exe = findOpenVPN(); if (!exe) throw new Error('OPENVPN_MISSING');
   if (n.needAuth && !n.user) throw new Error('OVPN_NEEDS_AUTH');
   if (n.needKeyPass && !n.keyPass) throw new Error('OVPN_NEEDS_KEYPASS');
+  const exe = await ensureOpenVPN();
   fs.rmSync(ovpnDir, { recursive: true, force: true }); fs.mkdirSync(ovpnDir, { recursive: true });
   const cfg = path.join(ovpnDir, 'client.ovpn');
   fs.writeFileSync(cfg, n.config);
   for (const [name, b64] of Object.entries(n.files || {})) fs.writeFileSync(path.join(ovpnDir, path.basename(name)), Buffer.from(b64, 'base64'));
   const ver = await ovpnVersion(exe);
-  const args = ['--config', cfg, '--cd', ovpnDir, '--verb', '3'];
-  if (!/block-outside-dns/.test(n.config)) args.push('--block-outside-dns');
-  if (!/redirect-gateway/.test(n.config)) args.push('--redirect-gateway', 'def1');
-  if (ver && (ver[0] > 2 || (ver[0] === 2 && ver[1] >= 6))) args.push('--disable-dco');   // DCO driver breaks many real-world configs
-  if (n.user) { const af = path.join(ovpnDir, 'auth.txt'); fs.writeFileSync(af, `${n.user}\n${n.pass || ''}\n`); args.push('--auth-user-pass', af); }
-  if (n.keyPass) { const kf = path.join(ovpnDir, 'askpass.txt'); fs.writeFileSync(kf, n.keyPass + '\n'); args.push('--askpass', kf); }
-  try {
-    await run(exe, args, /Initialization Sequence Completed/,
-      /AUTH_FAILED|Exiting due to fatal error|Options error|TLS Error: TLS key negotiation failed|Cannot open|cannot load|Enter (Private Key|Pkcs12|Auth Username)|private key password verification failed|bad decrypt|mac verify failure|There are no TAP-Windows|adapters? .*(not found|currently in use)/i, 90000);
-  } catch (e) {
-    const m = String(e.message);
-    if (/Enter (Private Key|Pkcs12)/i.test(m)) throw new Error('OVPN_NEEDS_KEYPASS');
-    if (/Enter Auth Username/i.test(m)) throw new Error('OVPN_NEEDS_AUTH');
-    if (/private key password verification failed|bad decrypt|mac verify failure|Cannot load (private key|PKCS ?12)/i.test(m)) throw new Error('OVPN_KEYPASS');
-    if (/TAP-Windows|adapters? .*(not found|currently in use)|wintun/i.test(m)) throw new Error('OVPN_DRIVER');
-    throw e;
+  const base = ['--config', cfg, '--cd', ovpnDir, '--verb', '3'];
+  if (!/block-outside-dns/.test(n.config)) base.push('--block-outside-dns');
+  if (!/redirect-gateway/.test(n.config)) base.push('--redirect-gateway', 'def1');
+  if (ver && (ver[0] > 2 || (ver[0] === 2 && ver[1] >= 6))) base.push('--disable-dco');   // DCO driver breaks many real-world configs
+  if (n.user) { const af = path.join(ovpnDir, 'auth.txt'); fs.writeFileSync(af, `${n.user}\n${n.pass || ''}\n`); base.push('--auth-user-pass', af); }
+  if (n.keyPass) { const kf = path.join(ovpnDir, 'askpass.txt'); fs.writeFileSync(kf, n.keyPass + '\n'); base.push('--askpass', kf); }
+  // try Wintun first, then TAP-Windows6; create the adapter with tapctl if the driver is there but no adapter exists
+  const drivers = ver && (ver[0] > 2 || (ver[0] === 2 && ver[1] >= 5)) ? ['wintun', 'tap-windows6'] : [null], plans = [];
+  for (const d of drivers) { plans.push({ drv: d, create: false }); if (d) plans.push({ drv: d, create: true }); }
+  for (let i = 0; i < plans.length; i++) {
+    const { drv, create } = plans[i], args = [...base];
+    if (create) tapctlCreate(exe, drv);
+    if (drv) args.push('--windows-driver', drv);
+    try {
+      await run(exe, args, /Initialization Sequence Completed/,
+        /AUTH_FAILED|Exiting due to fatal error|Options error|TLS Error: TLS key negotiation failed|Cannot open|cannot load|Enter (Private Key|Pkcs12|Auth Username)|private key password verification failed|bad decrypt|mac verify failure|There are no TAP-Windows|DCO adapters|adapters? .*(not found|currently in use)/i, 90000);
+      return;
+    } catch (e) {
+      killProc(); const me = mapOvpnError(e);
+      if (me.message !== 'OVPN_DRIVER' || i === plans.length - 1) throw me;
+      log('Driver attempt failed, trying the next option…');
+    }
   }
 }
 
@@ -245,9 +280,7 @@ async function startNative(n) {
   }));
 }
 async function disconnect(quiet, keepKs) {
-  stopStats();
-  const p = proc; proc = null;
-  if (p) { try { execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], opt); } catch { /* gone */ } }
+  stopStats(); killProc();
   if (nativeName) {
     try { execFileSync('rasdial', [nativeName, '/disconnect'], opt); } catch { /* not connected */ }
     ps("Remove-VpnConnection -Name $env:PV_NAME -Force -ErrorAction SilentlyContinue", { PV_NAME: nativeName }).catch(() => {});
@@ -274,14 +307,16 @@ async function connect(id, opts = {}) {
       const apiPort = await freePort(20000 + Math.floor(Math.random() * 30000), '127.0.0.1', [port, lanPort]);
       const apiSecret = crypto.randomBytes(16).toString('hex'), cfgFile = path.join(data, 'config.json');
       fs.writeFileSync(cfgFile, JSON.stringify(buildSingbox(n, { ...s, port, lanPort, mode: tun ? 'tun' : 'proxy', apiPort, apiSecret }, store.nodes), null, 1));
-      await run(singbox, ['run', '-c', cfgFile], /sing-box started/i, /FATAL/, 25000);
-      if (tun) { if (s.killSwitch) ksOn(singbox); } else setSysProxy(true, port);
+      await new Promise((res, rej) => execFile(singbox, ['check', '-c', cfgFile], { windowsHide: true, timeout: 20000, cwd: coreDir },
+        (e, so, se) => (e ? rej(new Error('CONFIG: ' + String(se || so || e.message).replace(/\x1b\[[0-9;]*m/g, '').trim().split(/\r?\n/).slice(-2).join(' | '))) : res())));
+      await run(singbox, ['run', '-c', cfgFile], /sing-box started/i, /FATAL/, 25000, { ...process.env, PATH: coreDir + ';' + (process.env.PATH || '') });  // coreDir on PATH: shadowsocks plugins live there
+      if (tun) { if (s.killSwitch) ksOn(singbox); } else if (s.systemProxy) setSysProxy(true, port);
       if (s.shareLan) lanOn(lanPort);
-      retry = 0; setStatus('connected', { id, since: Date.now(), port, lanPort });
+      retry = 0; setStatus('connected', { id, since: Date.now(), port, lanPort, mode: tun ? 'tun' : 'proxy' });
       startStats(apiPort, apiSecret);
       return;
     }
-    retry = 0; setStatus('connected', { id, since: Date.now() });
+    retry = 0; setStatus('connected', { id, since: Date.now(), mode: 'tun' });
   } catch (e) {
     await disconnect(true, opts.keepKs); setStatus('error', { id, message: e.message });
     if (opts.keepKs && store.settings.autoReconnect && retry < 3 && !quitting) { retry++; setTimeout(() => { if (status.state === 'error') connect(id, { keepKs: true }); }, 3000 * retry); }
@@ -575,14 +610,16 @@ ipcMain.handle('ping', (_, id) => { const n = store.nodes.find(x => x.id === id)
 ipcMain.handle('connect', (_, id) => connect(id));
 ipcMain.handle('disconnect', () => disconnect());
 ipcMain.handle('restore', () => { ksOff(true); lanOff(true); setSysProxy(false, 0, true); setStatus('idle'); log('Network restored'); });
-ipcMain.handle('settings', (_, s) => {
-  const o = store.settings, port = n => Number.isInteger(n) && n >= 1024 && n <= 65535;
+ipcMain.handle('settings', async (_, s) => {
+  const o = store.settings, port = n => Number.isInteger(n) && n >= 1024 && n <= 65535, modeChanged = ['proxy', 'tun'].includes(s.mode) && s.mode !== o.mode;
   if (['fa', 'en'].includes(s.lang)) { o.lang = s.lang; rebuildTray(); }
   if (['proxy', 'tun'].includes(s.mode)) o.mode = s.mode;
   if (port(s.port) && s.port !== o.lanPort) o.port = s.port;
   if (port(s.lanPort) && s.lanPort !== o.port) o.lanPort = s.lanPort;
   for (const k of ['killSwitch', 'bypassLan', 'shareLan', 'bypassIr', 'closeToTray', 'startMinimized', 'autoConnect', 'autoReconnect', 'autoUpdateSubs'])
     if (typeof s[k] === 'boolean') o[k] = s[k];
+  if (typeof s.systemProxy === 'boolean') { o.systemProxy = s.systemProxy; if (status.state === 'connected' && status.mode === 'proxy') setSysProxy(o.systemProxy, status.port); }
+  if (typeof s.proxyOn === 'boolean') o.proxyOn = s.proxyOn;
   if (typeof s.autostart === 'boolean') { o.autostart = s.autostart; setAutostart(s.autostart); }
   for (const k of ['lanUser', 'lanPass']) if (typeof s[k] === 'string') o[k] = s[k].replace(/[\x00-\x1f]/g, '').slice(0, 64);
   for (const k of ['directList', 'bypassApps']) if (typeof s[k] === 'string') o[k] = s[k].replace(/[^\x09\x0a\x0d\x20-\x7e]/g, '').slice(0, 4000);
@@ -590,7 +627,12 @@ ipcMain.handle('settings', (_, s) => {
   if (['system', '1.1.1.1', '8.8.8.8', '9.9.9.9'].includes(s.bootstrapDns)) o.bootstrapDns = s.bootstrapDns;
   if (['mixed', 'system', 'gvisor'].includes(s.tunStack)) o.tunStack = s.tunStack;
   if (store.nodes.some(n => n.id === s.last)) o.last = s.last;
-  save(); return o;
+  save();
+  const ln = store.nodes.find(n => n.id === o.last), proxyAble = ln && !NATIVE[ln.type] && ln.type !== 'openvpn';
+  if (modeChanged) { await disconnect(); if (o.mode === 'proxy' && o.proxyOn && proxyAble) connect(o.last); }       // proxy mode = always-on local proxy, no connect button
+  else if (s.proxyOn === false && status.state !== 'idle' && status.mode === 'proxy') await disconnect();
+  else if (s.proxyOn === true && o.mode === 'proxy' && proxyAble && status.state === 'idle') connect(o.last);
+  return o;
 });
 
 function createWindow() {
@@ -620,5 +662,10 @@ app.whenReady().then(() => {
   lanOff(); setSysProxy(false);
   createTray(); createWindow();
   if (store.settings.autoUpdateSubs && store.subs.length) setTimeout(() => updateAllSubs().then(() => send('refresh')), 4000);
-  if (store.settings.autoConnect && store.settings.last) setTimeout(() => connect(store.settings.last), 2500);
+  const ln = store.nodes.find(n => n.id === store.settings.last);
+  if (ln) {
+    const sys = !!NATIVE[ln.type] || ln.type === 'openvpn';
+    if (store.settings.mode === 'proxy' && !sys) { if (store.settings.proxyOn) setTimeout(() => connect(ln.id), 1500); }
+    else if (store.settings.autoConnect) setTimeout(() => connect(ln.id), 2500);
+  }
 });

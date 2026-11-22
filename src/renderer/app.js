@@ -6,10 +6,11 @@ const tpl = (s, o) => s.replace(/\{(\w+)\}/g, (_, k) => o[k]);
 let S = { nodes: [], subs: [], settings: { lang: 'fa', mode: 'tun' }, status: { state: 'idle' }, logs: [], lan: [], today: { up: 0, down: 0 }, total: { up: 0, down: 0 } };
 let pings = {}, view = { q: '', sort: 'default' }, live = { up: 0, down: 0, sUp: 0, sDown: 0 }, hist = { up: [], down: [] };
 let credId = null, credConnect = false, editId = null, mv = {}, addTab = 'link', lastDet = { total: 0 };
+const SYS = ['openvpn', 'ikev2', 'l2tp', 'sstp', 'pptp'];
 const t = k => (I18N[S.settings.lang] || I18N.fa)[k] || k;
 const sel = () => S.nodes.find(n => n.id === S.settings.last) || S.nodes[0];
 const isLive = () => ['connecting', 'connected'].includes(S.status.state);
-const SYS = ['openvpn', 'ikev2', 'l2tp', 'sstp', 'pptp'];
+const effMode = () => { const n = sel(); return n && SYS.includes(n.type) ? 'tun' : S.settings.mode; };   // protocols without a local proxy are always full tunnel
 const CH = ['vless', 'vmess', 'trojan', 'ssh', 'shadowsocks', 'socks', 'http', 'hysteria', 'hysteria2', 'tuic', 'anytls'];
 
 function fmt(n) { n = Math.max(0, n || 0); const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return (i ? n.toFixed(n < 10 ? 2 : 1) : Math.round(n)) + ' ' + u[i]; }
@@ -19,6 +20,8 @@ function errText(m) {
   m = String(m || '');
   const map = { OVPN_NEEDS_KEYPASS: 'ovpnNeedsKeyPass', OVPN_KEYPASS: 'ovpnKeyPass', OVPN_DRIVER: 'ovpnDriver', OPENVPN_MISSING: 'ovpnMissing', CORE_MISSING: 'coreMissing', CLOSED: 'ksNote', RELAY_INVALID: 'RELAY_INVALID', OVPN_NEEDS_AUTH: 'ovpnNeedsAuth', PORT_BUSY: 'portBusy' };
   if (map[m]) return t(map[m]);
+  if (/^CONFIG:/.test(m)) return `${t('configErr')}\n${m.slice(7)}`;
+  if (/^OVPN_INSTALL_FAILED:/.test(m)) return tpl(t('ovpnInstallFail'), { c: m.slice(20) });
   if (/^UNSUPPORTED:/.test(m)) return `${t('unsupported')} (${m.slice(12)})`;
   if (/AUTH_FAILED/.test(m)) return t('ovpnAuth');
   if (/TLS key negotiation failed|TLS handshake failed/i.test(m)) return t('ovpnTls');
@@ -78,17 +81,32 @@ function render() {
   $('#lang').textContent = L === 'fa' ? 'English' : 'فارسی';
   const st = S.status.state, n = sel(), sys = n && SYS.includes(n.type);
   document.body.dataset.state = st;
-  $('#stateText').textContent = t(st);
-  $('#who').textContent = n ? n.name : t('pickServer');
-  document.querySelectorAll('#seg button').forEach(b => { b.classList.toggle('on', b.dataset.mode === S.settings.mode); b.disabled = isLive(); });
-  $('#modeHint').textContent = t(sys ? 'hintSys' : S.settings.mode === 'tun' ? 'hintTun' : 'hintProxy');
+  const em = effMode(), liveN = isLive() && S.nodes.find(x => x.id === S.status.id);
+  document.querySelectorAll('#seg button').forEach(b => { b.classList.toggle('on', b.dataset.mode === em); b.disabled = b.dataset.mode === 'proxy' && !!sys; });
+  $('#modeHint').textContent = t(sys ? 'hintSysForced' : em === 'tun' ? 'hintTun' : 'hintProxy');
+  $('#who').textContent = liveN ? liveN.name : n ? n.name : t('pickServer');
+  $('#stateText').textContent = st === 'connected' && S.status.mode === 'proxy' ? t('proxyActive') : st === 'idle' && em === 'proxy' ? t('proxyOff') : t(st);
+  const nt = $('#stateNote'); nt.hidden = !S.status.note; nt.textContent = S.status.note ? t(S.status.note) : '';
+  $('#main').hidden = em === 'proxy';
   $('#main').textContent = isLive() ? t('disconnect') : t('connect');
   $('#main').disabled = !n && !isLive();
+  $('#proxyBox').hidden = em !== 'proxy';
+  $('#swProxy').checked = !!S.settings.proxyOn; $('#swSys').checked = !!S.settings.systemProxy;
+  const pa = $('#proxyAddr'); pa.textContent = '';
+  if (em === 'proxy') {
+    const running = st === 'connected' && S.status.mode === 'proxy', port = running ? S.status.port : S.settings.port;
+    const addrs = [`127.0.0.1:${port}`]; if (running && S.status.lanPort) S.lan.forEach(ip => addrs.push(`${ip}:${S.status.lanPort}`));
+    addrs.forEach((a, i) => {
+      const b = document.createElement('button'), l = document.createElement('small'), v = document.createElement('b');
+      b.type = 'button'; b.dataset.copy = a; l.textContent = i ? t('lanChip') : 'HTTP / SOCKS5'; v.textContent = a; b.append(l, v); pa.appendChild(b);
+    });
+  }
+  $('#logBtn').hidden = st !== 'error';
   $('#msg').textContent = st === 'error' ? errText(S.status.message) : '';
   $('#restoreNow').hidden = !(st === 'error' && S.status.ks);
   $('#ovpnHelp').hidden = !(st === 'error' && S.status.message === 'OPENVPN_MISSING');
   const chip = $('#lanChip'), ip = S.lan[0];
-  chip.hidden = !(st === 'connected' && S.status.lanPort && ip && !sys); chip.textContent = `${t('lanChip')}  ${ip}:${S.status.lanPort}`;
+  chip.hidden = !(st === 'connected' && S.status.lanPort && ip && !sys && S.status.mode === 'tun'); chip.textContent = `${t('lanChip')}  ${ip}:${S.status.lanPort}`;
   const note = $('#dashNote'); note.hidden = !(st === 'connected' && sys); note.textContent = t('noStats');
   const vis = visible();
   $('#count').textContent = view.q ? `(${vis.length}/${S.nodes.length})` : S.nodes.length ? `(${S.nodes.length})` : '';
@@ -98,7 +116,7 @@ function render() {
     const p = pings[x.id], cur = n && n.id === x.id;
     const cls = p == null || p === -2 ? '' : p < 0 ? 'bad' : p < 300 ? 'ok' : 'slow';
     const txt = p == null ? '' : p === -2 ? '—' : p < 0 ? '×' : p + ' ms';
-    return `<li data-id="${esc(x.id)}" class="${cur ? 'sel' : ''}"><span class="tag">${esc(x.type)}</span>` +
+    return `<li data-id="${esc(x.id)}" class="${cur ? 'sel' : ''}${isLive() && S.status.id === x.id ? ' live' : ''}"><span class="tag">${esc(x.type)}</span>` +
       `<div class="nm"><b>${esc(x.name)}</b><small dir="ltr">${esc(x.server)}${x.port ? ':' + esc(x.port) : ''}</small></div><span class="ms ${cls}">${txt}</span>` +
       `<div class="acts"><button data-act="share" title="${esc(t('share'))}" aria-label="${esc(t('share'))}"><svg class="ic"><use href="#i-share"/></svg></button>` +
       `<button data-act="edit" title="${esc(t('edit'))}" aria-label="${esc(t('edit'))}"><svg class="ic"><use href="#i-edit"/></svg></button>` +
@@ -114,7 +132,7 @@ const setting = async o => { S.settings = await api.settings(o); render(); };
 
 // ---------- main controls ----------
 $('#lang').onclick = () => setting({ lang: S.settings.lang === 'fa' ? 'en' : 'fa' });
-$('#seg').onclick = e => { const b = e.target.closest('button'); if (b && !isLive()) setting({ mode: b.dataset.mode }); };
+$('#seg').onclick = e => { const b = e.target.closest('button'); if (b && !b.disabled && b.dataset.mode !== S.settings.mode) setting({ mode: b.dataset.mode }); };
 $('#main').onclick = () => { if (isLive()) return api.disconnect(); const n = sel(); if (n) api.connect(n.id); };
 $('#restoreNow').onclick = () => api.restore();
 $('#getOvpn').onclick = () => api.openLink('https://openvpn.net/community-downloads/');
@@ -132,9 +150,18 @@ $('#nodes').onclick = async e => {
     if (act.dataset.act === 'edit') return openAdd(n);
     if (act.dataset.act === 'del') { if (!confirm(tpl(t('confirmDel'), { name: n.name }))) return; await api.remove(id); return refresh(); }
   }
-  if (!isLive()) setting({ last: id });
+  pick(id);
 };
-$('#nodes').ondblclick = e => { const li = e.target.closest('li'); if (li && !e.target.closest('[data-act]') && !isLive()) { setting({ last: li.dataset.id }).then(() => api.connect(li.dataset.id)); } };
+async function pick(id) {
+  const n = S.nodes.find(x => x.id === id); if (!n) return;
+  await setting({ last: id });
+  if (S.settings.mode === 'proxy' && !SYS.includes(n.type) && S.settings.proxyOn && !(isLive() && S.status.id === id)) api.connect(id);   // proxy mode: picking a server switches the running proxy
+}
+$('#nodes').ondblclick = e => { const li = e.target.closest('li'); if (li && !e.target.closest('[data-act]')) setting({ last: li.dataset.id }).then(() => api.connect(li.dataset.id)); };
+$('#swProxy').onchange = e => setting({ proxyOn: e.target.checked });
+$('#swSys').onchange = e => setting({ systemProxy: e.target.checked });
+$('#proxyAddr').onclick = async e => { const b = e.target.closest('[data-copy]'); if (b) { await api.copy(b.dataset.copy); toast(t('copied')); } };
+$('#logBtn').onclick = async () => { S.lan = await api.lan(); fillSettings(); showSetTab('logs'); $('#dlgSet').showModal(); };
 $('#pingAll').onclick = () => S.nodes.forEach(async n => { pings[n.id] = await api.ping(n.id); render(); });
 $('#q').oninput = e => { view.q = e.target.value.trim().toLowerCase(); render(); };
 $('#sortBtn').onclick = () => { view.sort = view.sort === 'ping' ? 'default' : 'ping'; render(); };
@@ -368,6 +395,7 @@ $('#subUpdAll').onclick = async () => { toast(t('updating')); const r = await ap
 $('#exportAll').onclick = async () => { if (await api.exportAll()) toast(t('saved')); };
 $('#importBackup').onclick = async () => { const r = await api.importBackup(); report(r); refresh(); };
 $('#restore').onclick = async () => { await api.restore(); toast('OK'); };
+$('#copyLog').onclick = async () => { await api.copy(S.logs.join('\n')); toast(t('copied')); };
 $('#resetUsage').onclick = async () => { const u = await api.resetUsage(); S.today = u.today; S.total = u.total; renderLive(); toast('OK'); };
 
 // ---------- events from the main process ----------
