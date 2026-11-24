@@ -4,37 +4,39 @@ const path = require('path'), fs = require('fs'), net = require('net'), os = req
 const { spawn, execFile, execFileSync } = require('child_process');
 const { parseTextEx, parseWg, parseOvpn } = require('./parser');
 const { buildSingbox, CHAIN } = require('./config');
+const brand = require('./brand');
 const { prepare } = require('./ovpn');
 const { shareText, fingerprint } = require('./share');
 let QR = null; try { QR = require('qrcode'); } catch { /* optional */ }
 
 if (!app.requestSingleInstanceLock()) app.quit();
-app.setAppUserModelId('app.parvaz.client');
+app.setAppUserModelId(brand.appId);
 
 const data = app.getPath('userData');
 const storeFile = path.join(data, 'store.bin'), ksFlag = path.join(data, 'ks.flag'), pxFlag = path.join(data, 'proxy.flag'), lanFlag = path.join(data, 'lan.flag');
 const ovpnDir = path.join(data, 'ovpn');
 const iconPath = path.join(__dirname, '..', 'assets', 'icon.png');
-const coreDir = app.isPackaged ? path.join(process.resourcesPath, 'cores') : path.join(__dirname, '..', 'cores');
+const coreDir = process.env.PV_CORE_DIR || (app.isPackaged ? path.join(process.resourcesPath, 'cores') : path.join(__dirname, '..', 'cores'));   // PV_CORE_DIR: used by the simulation tests
 const singbox = path.join(coreDir, 'sing-box.exe');
 const defaults = {
   lang: 'fa', mode: 'tun', port: 2080, killSwitch: true, bypassLan: true, dns: '1.1.1.1', bootstrapDns: 'system', tunStack: 'mixed', last: null,
   shareLan: false, lanPort: 2081, lanUser: '', lanPass: '',
   bypassIr: false, directList: '', bypassApps: '',
-  openvpnPath: '', systemProxy: false, proxyOn: true, closeToTray: true, startMinimized: false, autostart: false, autoConnect: false, autoReconnect: true, autoUpdateSubs: true
+  openvpnPath: '', systemProxy: false, proxyOn: true, idleStopMin: 5, closeToTray: true, startMinimized: false, autostart: false, autoConnect: false, autoReconnect: true, autoUpdateSubs: true
 };
 const NATIVE = { ikev2: 'Ikev2', l2tp: 'L2tp', sstp: 'Sstp', pptp: 'Pptp' };   // Windows built-in VPN client
 const opt = { windowsHide: true, stdio: 'ignore' };
 const rm = f => { try { fs.unlinkSync(f); } catch { /* none */ } };
 
 let store = { nodes: [], subs: [], settings: { ...defaults }, usage: { total: { up: 0, down: 0 }, days: {} }, window: null };
+let gw = null, core = null, coreP = null, coreFail = null, checkedKey = '', procKind = 'tun';
 let win = null, tray = null, quitting = false, proc = null, logs = [], status = { state: 'idle' }, busy = false, nativeName = null, statsReq = null, lastSave = 0, retry = 0;
 
 // ---------- storage (encrypted with Windows DPAPI via safeStorage) ----------
 function load() {
   try {
     let f = storeFile;
-    if (!fs.existsSync(f)) f = path.join(app.getPath('appData'), 'shield-vpn', 'store.bin'); // migrate from the old name
+    if (!fs.existsSync(f)) f = brand.legacyDirs.map(d => path.join(app.getPath('appData'), d, 'store.bin')).find(p => fs.existsSync(p)) || f; // migrate from earlier names
     const b = fs.readFileSync(f);
     const j = JSON.parse(safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(b) : b.toString());
     store = { ...store, nodes: j.nodes || [], subs: j.subs || [], settings: { ...defaults, ...j.settings }, usage: j.usage || store.usage, window: j.window || null };
@@ -46,7 +48,7 @@ function save() {
 }
 const send = (c, ...a) => { if (win && !win.isDestroyed()) win.webContents.send(c, ...a); };
 function log(s) { s = String(s).replace(/\x1b\[[0-9;]*m/g, '').trimEnd(); if (!s) return; logs.push(s); if (logs.length > 300) logs.shift(); send('log', s); }
-function setStatus(state, extra = {}) { status = { state, ...extra, ks: fs.existsSync(ksFlag) }; send('status', status); rebuildTray(); }
+function setStatus(state, extra = {}) { status = { state, ...extra, ks: fs.existsSync(ksFlag), armed: !!gw, gwPort: gw ? gw.port : 0, gwLan: gw ? gw.lanPort : 0 }; send('status', status); rebuildTray(); }
 
 // ---------- tray ----------
 const showWin = () => { if (win) { win.show(); if (win.isMinimized()) win.restore(); win.focus(); } };
@@ -55,11 +57,13 @@ function rebuildTray() {
   const fa = store.settings.lang === 'fa', on = ['connecting', 'connected'].includes(status.state);
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: fa ? 'نمایش' : 'Show', click: showWin },
-    { label: on ? (fa ? 'قطع اتصال' : 'Disconnect') : (fa ? 'اتصال' : 'Connect'), click: () => { if (on) disconnect(); else if (store.settings.last) connect(store.settings.last); } },
+    store.settings.mode === 'proxy'
+      ? { label: fa ? 'پروکسی فعال' : 'Proxy enabled', type: 'checkbox', checked: !!store.settings.proxyOn, click: m => { store.settings.proxyOn = m.checked; save(); apply().then(() => send('refresh')); } }
+      : { label: on ? (fa ? 'قطع اتصال' : 'Disconnect') : (fa ? 'اتصال' : 'Connect'), click: () => { if (on) disconnect(); else if (store.settings.last) connect(store.settings.last); } },
     { type: 'separator' },
     { label: fa ? 'خروج' : 'Quit', click: () => { quitting = true; app.quit(); } }
   ]));
-  tray.setToolTip('Parvaz — ' + status.state);
+  tray.setToolTip(brand.name + ' — ' + status.state);
 }
 function createTray() {
   try { tray = new Tray(nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 })); tray.on('click', showWin); rebuildTray(); }
@@ -68,8 +72,8 @@ function createTray() {
 function setAutostart(on) {
   const exe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
   try {
-    if (on) execFileSync('schtasks', ['/Create', '/TN', 'Parvaz', '/TR', `"${exe}" --autostart`, '/SC', 'ONLOGON', '/RL', 'HIGHEST', '/F'], opt);
-    else execFileSync('schtasks', ['/Delete', '/TN', 'Parvaz', '/F'], opt);
+    if (on) execFileSync('schtasks', ['/Create', '/TN', brand.name, '/TR', `"${exe}" --autostart`, '/SC', 'ONLOGON', '/RL', 'HIGHEST', '/F'], opt);
+    else execFileSync('schtasks', ['/Delete', '/TN', brand.name, '/F'], opt);
   } catch (e) { log('autostart: ' + e.message); }
 }
 
@@ -103,7 +107,7 @@ function startStats(port, secret, tries = 0) {
 }
 
 // ---------- Windows helpers ----------
-const RULE = 'Parvaz-KS', LAN_RULE = 'Parvaz-LAN';
+const RULE = brand.name + '-KS', LAN_RULE = brand.name + '-LAN';
 const netsh = a => { try { execFileSync('netsh', a, opt); } catch (e) { log('netsh: ' + e.message); } };
 function ksOn(exe) {
   netsh(['advfirewall', 'firewall', 'delete', 'rule', `name=${RULE}`]);   // the block policy stays active while rules are refreshed
@@ -161,19 +165,21 @@ async function freePort(p, host, avoid = []) {
 }
 
 // ---------- process control ----------
-function run(exe, args, okRe, failRe, ms, env) {
+function run(exe, args, okRe, failRe, ms, env, onLine) {
   return new Promise((resolve, reject) => {
     const p = spawn(exe, args, { windowsHide: true, cwd: path.dirname(exe), env: env || process.env });
     proc = p; let done = false; const tail = [];
     const fin = e => { if (done) return; done = true; clearTimeout(tm); e ? reject(e) : resolve(); };
     const tm = setTimeout(() => fin(new Error(tail.slice(-2).join(' | ') || 'Timeout while connecting')), ms);
-    const on = d => { for (const l of d.toString().split(/\r?\n/)) { if (!l.trim()) continue; log(l); tail.push(l.trim()); if (tail.length > 6) tail.shift(); if (okRe.test(l)) fin(); else if (failRe && failRe.test(l)) fin(new Error(l)); } };
+    const on = d => { for (const l of d.toString().split(/\r?\n/)) { if (!l.trim()) continue; log(l); tail.push(l.trim()); if (tail.length > 6) tail.shift(); const oe = onLine && onLine(l); if (oe) fin(oe); else if (okRe.test(l)) fin(); else if (failRe && failRe.test(l)) fin(new Error(l)); } };
     p.stdout.on('data', on); p.stderr.on('data', on);
     p.on('error', fin);
     p.on('exit', code => {
       if (!done) return fin(new Error(tail.slice(-2).join(' | ') || 'Core exited (' + code + ')'));
       if (proc !== p) return;
-      proc = null; stopStats(); setSysProxy(false); lanOff();            // kill switch stays ON on purpose
+      proc = null; stopStats();
+      if (procKind === 'gateway') { core = null; if (gw) setStatus('idle'); return; }   // on-demand proxy: it simply starts again on the next request
+      setSysProxy(false); lanOff();                                       // kill switch stays ON on purpose
       const id = status.id; setStatus('error', { id, message: 'CLOSED' });
       if (store.settings.autoReconnect && retry < 3 && !quitting) { retry++; setTimeout(() => { if (status.state === 'error' && status.message === 'CLOSED') connect(id, { keepKs: true }); }, 3000 * retry); }
     });
@@ -243,13 +249,20 @@ async function startOpenVPN(n) {
   // try Wintun first, then TAP-Windows6; create the adapter with tapctl if the driver is there but no adapter exists
   const drivers = ver && (ver[0] > 2 || (ver[0] === 2 && ver[1] >= 5)) ? ['wintun', 'tap-windows6'] : [null], plans = [];
   for (const d of drivers) { plans.push({ drv: d, create: false }); if (d) plans.push({ drv: d, create: true }); }
+  const seen = { reset: 0, refused: 0, resolve: 0 };
+  const onLine = l => {   // a server that keeps resetting / refusing is almost always blocked or mis-configured: fail fast with a clear reason
+    if (/SIGUSR1\[soft,(connection-reset|tls-error|ping-restart)\]|Connection reset, restarting|TLS handshake failed/i.test(l) && ++seen.reset >= 2) return new Error('OVPN_RESET');
+    if (/ECONNREFUSED/.test(l) && ++seen.refused >= 2) return new Error('OVPN_REFUSED');
+    if (/Cannot resolve host address|RESOLVE: Cannot resolve|getaddrinfo\(.*\) failed/i.test(l) && ++seen.resolve >= 2) return new Error('OVPN_RESOLVE');
+    return null;
+  };
   for (let i = 0; i < plans.length; i++) {
     const { drv, create } = plans[i], args = [...base];
     if (create) tapctlCreate(exe, drv);
     if (drv) args.push('--windows-driver', drv);
     try {
       await run(exe, args, /Initialization Sequence Completed/,
-        /AUTH_FAILED|Exiting due to fatal error|Options error|TLS Error: TLS key negotiation failed|Cannot open|cannot load|Enter (Private Key|Pkcs12|Auth Username)|private key password verification failed|bad decrypt|mac verify failure|There are no TAP-Windows|DCO adapters|adapters? .*(not found|currently in use)/i, 90000);
+        /AUTH_FAILED|Exiting due to fatal error|Options error|TLS Error: TLS key negotiation failed|Cannot open|cannot load|Enter (Private Key|Pkcs12|Auth Username)|private key password verification failed|bad decrypt|mac verify failure|There are no TAP-Windows|DCO adapters|adapters? .*(not found|currently in use)/i, 90000, undefined, onLine);
       return;
     } catch (e) {
       killProc(); const me = mapOvpnError(e);
@@ -271,7 +284,7 @@ Add-VpnConnection @p`;
 const ps = (script, env) => new Promise((res, rej) => execFile('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
   { windowsHide: true, env: { ...process.env, ...env }, timeout: 60000 }, (e, so, se) => (e ? rej(new Error(String(se || so || e.message).trim().slice(0, 400))) : res(String(so)))));
 async function startNative(n) {
-  const name = 'Parvaz-' + n.id.slice(0, 8);
+  const name = brand.name + '-' + n.id.slice(0, 8);
   if (n.type === 'l2tp') { try { execFileSync('reg', ['add', 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\PolicyAgent', '/v', 'AssumeUDPEncapsulationContextOnSendRule', '/t', 'REG_DWORD', '/d', '2', '/f'], opt); } catch { /* needs admin */ } }
   await ps(ADD_VPN, { PV_NAME: name, PV_SERVER: n.server, PV_TYPE: NATIVE[n.type], PV_PSK: n.psk || '' });
   nativeName = name;
@@ -293,11 +306,13 @@ async function connect(id, opts = {}) {
   if (busy) return; busy = true;
   if (!opts.keepKs) retry = 0;
   try {
+    await stopProxyService();
     await disconnect(true, opts.keepKs);
+    procKind = 'tun';
     const n = store.nodes.find(x => x.id === id); if (!n) return;
     store.settings.last = id; save();
     setStatus('connecting', { id });
-    const s = store.settings, sys = n.type === 'openvpn' || !!NATIVE[n.type], tun = s.mode === 'tun' || sys;
+    const s = store.settings, sys = isSys(n), tun = true;   // connect() is always a full tunnel; the proxy mode uses the on-demand service below
     if (n.type === 'openvpn') await startOpenVPN(n);
     else if (NATIVE[n.type]) await startNative(n);
     else {
@@ -310,9 +325,9 @@ async function connect(id, opts = {}) {
       await new Promise((res, rej) => execFile(singbox, ['check', '-c', cfgFile], { windowsHide: true, timeout: 20000, cwd: coreDir },
         (e, so, se) => (e ? rej(new Error('CONFIG: ' + String(se || so || e.message).replace(/\x1b\[[0-9;]*m/g, '').trim().split(/\r?\n/).slice(-2).join(' | '))) : res())));
       await run(singbox, ['run', '-c', cfgFile], /sing-box started/i, /FATAL/, 25000, { ...process.env, PATH: coreDir + ';' + (process.env.PATH || '') });  // coreDir on PATH: shadowsocks plugins live there
-      if (tun) { if (s.killSwitch) ksOn(singbox); } else if (s.systemProxy) setSysProxy(true, port);
+      if (s.killSwitch) ksOn(singbox);
       if (s.shareLan) lanOn(lanPort);
-      retry = 0; setStatus('connected', { id, since: Date.now(), port, lanPort, mode: tun ? 'tun' : 'proxy' });
+      retry = 0; setStatus('connected', { id, since: Date.now(), port, lanPort, mode: 'tun' });
       startStats(apiPort, apiSecret);
       return;
     }
@@ -322,6 +337,96 @@ async function connect(id, opts = {}) {
     if (opts.keepKs && store.settings.autoReconnect && retry < 3 && !quitting) { retry++; setTimeout(() => { if (status.state === 'error') connect(id, { keepKs: true }); }, 3000 * retry); }
   } finally { busy = false; }
 }
+
+
+// ---------- on-demand local proxy ----------
+// The app always listens on the proxy port; the core (sing-box) only starts when something actually uses the proxy
+// and stops again after a few idle minutes. Nothing runs when nobody calls it.
+const isSys = n => !!n && (n.type === 'openvpn' || !!NATIVE[n.type]);
+const gwKey = s => JSON.stringify([s.port, s.shareLan, s.lanPort]);
+const coreKey = (s, n) => crypto.createHash('sha1').update(JSON.stringify([fingerprint(n), s.dns, s.bootstrapDns, s.bypassIr, s.directList, s.shareLan, s.lanUser, s.lanPass])).digest('hex');
+const gwIdle = () => { if (gw) setStatus('idle'); };
+
+function onConn(g, sock, kind) {
+  g.socks.add(sock); sock.pause(); sock.on('error', () => {});
+  let up = null, ended = false;
+  const end = () => { if (ended) return; ended = true; g.socks.delete(sock); sock.destroy(); if (up) up.destroy(); };
+  sock.on('close', end);
+  sock.on('data', () => { g.lastData = Date.now(); });
+  ensureCore().then(ports => {
+    if (ended) return;
+    up = net.connect(kind === 'lan' ? ports.lan : ports.main, '127.0.0.1');
+    up.on('error', end); up.on('close', end); up.on('data', () => { g.lastData = Date.now(); });
+    up.once('connect', () => { sock.pipe(up); up.pipe(sock); sock.resume(); });
+  }).catch(end);
+}
+function ensureCore() {
+  if (core) return Promise.resolve(core.ports);
+  if (coreP) return coreP;
+  if (coreFail && Date.now() - coreFail.at < 3000) return Promise.reject(coreFail.err);   // do not hammer a broken server
+  coreP = startProxyCore().then(r => r, e => { coreFail = { at: Date.now(), err: e }; throw e; }).finally(() => { coreP = null; });
+  return coreP;
+}
+async function startProxyCore() {
+  const s = store.settings, n = store.nodes.find(x => x.id === s.last);
+  if (!n || isSys(n)) throw new Error('NO_SERVER');
+  if (!fs.existsSync(singbox)) { setStatus('error', { id: n.id, message: 'CORE_MISSING', mode: 'proxy' }); throw new Error('CORE_MISSING'); }
+  setStatus('connecting', { id: n.id, mode: 'proxy' });
+  try {
+    const main = await freePort(30000 + Math.floor(Math.random() * 20000), '127.0.0.1');
+    const lan = s.shareLan ? await freePort(main + 1, '127.0.0.1', [main]) : 0;
+    const apiPort = await freePort(main + 2, '127.0.0.1', [main, lan]), apiSecret = crypto.randomBytes(16).toString('hex');
+    const cfgFile = path.join(data, 'config.json'), key = coreKey(s, n);
+    fs.writeFileSync(cfgFile, JSON.stringify(buildSingbox(n, { ...s, port: main, lanPort: lan, lanListen: '127.0.0.1', mode: 'proxy', apiPort, apiSecret }, store.nodes), null, 1));
+    if (checkedKey !== key) {
+      await new Promise((res, rej) => execFile(singbox, ['check', '-c', cfgFile], { windowsHide: true, timeout: 20000, cwd: coreDir },
+        (e, so, se) => (e ? rej(new Error('CONFIG: ' + String(se || so || e.message).replace(/\x1b\[[0-9;]*m/g, '').trim().split(/\r?\n/).slice(-2).join(' | '))) : res())));
+      checkedKey = key;
+    }
+    procKind = 'gateway';
+    await run(singbox, ['run', '-c', cfgFile], /sing-box started/i, /FATAL/, 25000, { ...process.env, PATH: coreDir + ';' + (process.env.PATH || '') });
+    core = { id: n.id, key, ports: { main, lan } };
+    setStatus('connected', { id: n.id, since: Date.now(), mode: 'proxy' });
+    startStats(apiPort, apiSecret);
+    return core.ports;
+  } catch (e) { killProc(); core = null; setStatus('error', { id: n.id, message: e.message, mode: 'proxy' }); throw e; }
+}
+function stopCore() { stopStats(); core = null; killProc(); gwIdle(); }
+function idleCheck(g) {
+  const m = store.settings.idleStopMin;
+  if (!core || !m || Date.now() - g.lastData < m * 60000) return;
+  log('Proxy idle: stopping the core until it is needed again'); g.socks.forEach(x => x.destroy()); stopCore();
+}
+async function startProxyService() {
+  const s = store.settings, g = { port: 0, lanPort: 0, socks: new Set(), lastData: Date.now(), timer: null, servers: [], sys: false, key: gwKey(s) };
+  const mk = (host, port, kind) => new Promise((res, rej) => { const srv = net.createServer(sock => onConn(g, sock, kind)); srv.once('error', rej); srv.listen(port, host, () => res(srv)); });
+  g.port = await freePort(s.port, '127.0.0.1');
+  g.servers.push(await mk('127.0.0.1', g.port, 'main'));
+  if (s.shareLan) { g.lanPort = await freePort(s.lanPort, '0.0.0.0', [g.port]); g.servers.push(await mk('0.0.0.0', g.lanPort, 'lan')); lanOn(g.lanPort); }
+  g.timer = setInterval(() => idleCheck(g), +process.env.PV_IDLE_TICK || 15000);
+  gw = g; coreFail = null;
+  if (s.systemProxy) { setSysProxy(true, g.port); g.sys = true; }
+  setStatus('idle');
+}
+async function stopProxyService() {
+  if (!gw) return;
+  const g = gw; clearInterval(g.timer); g.servers.forEach(x => { try { x.close(); } catch { /* */ } }); g.socks.forEach(x => x.destroy());
+  stopCore(); gw = null; setSysProxy(false); lanOff();
+  if (status.state !== 'connected' || status.mode === 'proxy') setStatus('idle');
+}
+async function applyProxyService() {
+  const s = store.settings, n = store.nodes.find(x => x.id === s.last);
+  const want = s.mode === 'proxy' && s.proxyOn && n && !isSys(n);
+  if (!want) { await stopProxyService(); return; }
+  try {
+    if (gw && gw.key !== gwKey(s)) await stopProxyService();
+    if (!gw) await startProxyService();
+    else if (core && core.key !== coreKey(s, n)) { gw.socks.forEach(x => x.destroy()); stopCore(); }   // server or core-related setting changed: restart lazily
+    if (gw && !!s.systemProxy !== gw.sys) { setSysProxy(!!s.systemProxy, gw.port); gw.sys = !!s.systemProxy; }
+  } catch (e) { gw = null; setStatus('error', { message: e.code === 'EADDRINUSE' ? 'PORT_BUSY' : e.message, mode: 'proxy' }); }
+}
+let applying = Promise.resolve();
+const apply = () => (applying = applying.then(applyProxyService).catch(() => {}));
 
 // ---------- servers, import, subscriptions ----------
 function tcpPing(host, port) {
@@ -368,7 +473,7 @@ function importPath(p) {
 async function fetchText(url) {
   const ac = new AbortController(), t = setTimeout(() => ac.abort(), 20000);
   try {
-    const r = await eNet.fetch(url, { headers: { 'User-Agent': 'Parvaz/2' }, signal: ac.signal });
+    const r = await eNet.fetch(url, { headers: { 'User-Agent': brand.name + '/2' }, signal: ac.signal });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return { text: (await r.text()).slice(0, 5e6), info: r.headers.get('subscription-userinfo'), title: r.headers.get('profile-title') };
   } finally { clearTimeout(t); }
@@ -424,7 +529,7 @@ async function smartImport(text) {
   return { ok: true, ...importText(text) };
 }
 
-ipcMain.handle('state', () => ({ nodes: store.nodes, subs: store.subs, settings: store.settings, status, logs, lan: lanIps(), ...usageSummary() }));
+ipcMain.handle('state', () => ({ brand: { name: brand.name, nameFa: brand.nameFa }, nodes: store.nodes, subs: store.subs, settings: store.settings, status, logs, lan: lanIps(), ...usageSummary() }));
 ipcMain.handle('lan', () => lanIps());
 ipcMain.handle('detect', (_, t) => detect(t));
 ipcMain.handle('smart', (_, t) => smartImport(t));
@@ -592,6 +697,7 @@ ipcMain.handle('creds', (_, id, user, pass, keyPass) => {
   n.user = S(user, 256) || undefined; n.pass = S(pass, 256) || undefined; n.keyPass = S(keyPass, 256) || undefined;
   if (n.user) n.needAuth = false; if (n.keyPass) n.needKeyPass = false; save();
 });
+ipcMain.handle('fav', (_, id) => { const n = store.nodes.find(x => x.id === id); if (!n) return false; n.fav = !n.fav; save(); return n.fav; });
 ipcMain.handle('ovpnInfo', () => findOpenVPN() || '');
 ipcMain.handle('pickOpenvpn', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'openvpn.exe', extensions: ['exe'] }] });
@@ -607,7 +713,13 @@ ipcMain.handle('remove', async (_, id) => {
   save();
 });
 ipcMain.handle('ping', (_, id) => { const n = store.nodes.find(x => x.id === id); if (!n) return -1; return NOPING.includes(n.type) ? -2 : tcpPing(n.server, n.port); });
-ipcMain.handle('connect', (_, id) => connect(id));
+ipcMain.handle('connect', async (_, id) => {
+  const n = store.nodes.find(x => x.id === id); if (!n) return;
+  if (store.settings.mode === 'proxy' && !isSys(n)) {   // proxy mode never "connects": pick the server and let the on-demand proxy serve it
+    store.settings.last = id; store.settings.proxyOn = true; save(); await apply(); if (gw) ensureCore().catch(() => {}); return;
+  }
+  return connect(id);
+});
 ipcMain.handle('disconnect', () => disconnect());
 ipcMain.handle('restore', () => { ksOff(true); lanOff(true); setSysProxy(false, 0, true); setStatus('idle'); log('Network restored'); });
 ipcMain.handle('settings', async (_, s) => {
@@ -618,7 +730,8 @@ ipcMain.handle('settings', async (_, s) => {
   if (port(s.lanPort) && s.lanPort !== o.port) o.lanPort = s.lanPort;
   for (const k of ['killSwitch', 'bypassLan', 'shareLan', 'bypassIr', 'closeToTray', 'startMinimized', 'autoConnect', 'autoReconnect', 'autoUpdateSubs'])
     if (typeof s[k] === 'boolean') o[k] = s[k];
-  if (typeof s.systemProxy === 'boolean') { o.systemProxy = s.systemProxy; if (status.state === 'connected' && status.mode === 'proxy') setSysProxy(o.systemProxy, status.port); }
+  if (typeof s.systemProxy === 'boolean') o.systemProxy = s.systemProxy;
+  if (Number.isInteger(s.idleStopMin) && s.idleStopMin >= 0 && s.idleStopMin <= 240) o.idleStopMin = s.idleStopMin;
   if (typeof s.proxyOn === 'boolean') o.proxyOn = s.proxyOn;
   if (typeof s.autostart === 'boolean') { o.autostart = s.autostart; setAutostart(s.autostart); }
   for (const k of ['lanUser', 'lanPass']) if (typeof s[k] === 'string') o[k] = s[k].replace(/[\x00-\x1f]/g, '').slice(0, 64);
@@ -628,17 +741,15 @@ ipcMain.handle('settings', async (_, s) => {
   if (['mixed', 'system', 'gvisor'].includes(s.tunStack)) o.tunStack = s.tunStack;
   if (store.nodes.some(n => n.id === s.last)) o.last = s.last;
   save();
-  const ln = store.nodes.find(n => n.id === o.last), proxyAble = ln && !NATIVE[ln.type] && ln.type !== 'openvpn';
-  if (modeChanged) { await disconnect(); if (o.mode === 'proxy' && o.proxyOn && proxyAble) connect(o.last); }       // proxy mode = always-on local proxy, no connect button
-  else if (s.proxyOn === false && status.state !== 'idle' && status.mode === 'proxy') await disconnect();
-  else if (s.proxyOn === true && o.mode === 'proxy' && proxyAble && status.state === 'idle') connect(o.last);
+  if (modeChanged) await disconnect();
+  await apply();
   return o;
 });
 
 function createWindow() {
   const w = store.window || {}, hidden = process.argv.includes('--autostart') && store.settings.startMinimized && !!tray;
   win = new BrowserWindow({
-    width: w.width || 1120, height: w.height || 760, x: w.x, y: w.y, minWidth: 400, minHeight: 540, backgroundColor: '#090d1a', title: 'Parvaz', icon: iconPath, show: !hidden,
+    width: w.width || 1120, height: w.height || 760, x: w.x, y: w.y, minWidth: 400, minHeight: 540, backgroundColor: '#090d1a', title: brand.name, icon: iconPath, show: !hidden,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
   if (w.max) win.maximize();
@@ -654,18 +765,20 @@ function createWindow() {
 }
 
 app.on('second-instance', showWin);
-app.on('before-quit', () => { quitting = true; disconnect(true); });
+app.on('before-quit', () => { quitting = true; disconnect(true); stopProxyService(); });
 app.on('window-all-closed', () => { if (quitting || !tray) app.quit(); });
 app.whenReady().then(() => {
   load();
   if (fs.existsSync(ksFlag)) ksOff(true);   // recover from a crash: never leave the user offline
   lanOff(); setSysProxy(false);
+  for (const old of brand.legacyNames) {   // leftovers of earlier names: firewall rules and the autostart task
+    try { execFileSync('netsh', ['advfirewall', 'firewall', 'show', 'rule', `name=${old}-KS`], opt); netsh(['advfirewall', 'set', 'allprofiles', 'firewallpolicy', 'blockinbound,allowoutbound']); netsh(['advfirewall', 'firewall', 'delete', 'rule', `name=${old}-KS`]); } catch { /* none */ }
+    try { execFileSync('netsh', ['advfirewall', 'firewall', 'delete', 'rule', `name=${old}-LAN`], opt); } catch { /* none */ }
+    try { execFileSync('schtasks', ['/Delete', '/TN', old, '/F'], opt); } catch { /* none */ }
+  }
   createTray(); createWindow();
   if (store.settings.autoUpdateSubs && store.subs.length) setTimeout(() => updateAllSubs().then(() => send('refresh')), 4000);
+  apply();   // proxy mode: start listening (the core itself only starts on demand)
   const ln = store.nodes.find(n => n.id === store.settings.last);
-  if (ln) {
-    const sys = !!NATIVE[ln.type] || ln.type === 'openvpn';
-    if (store.settings.mode === 'proxy' && !sys) { if (store.settings.proxyOn) setTimeout(() => connect(ln.id), 1500); }
-    else if (store.settings.autoConnect) setTimeout(() => connect(ln.id), 2500);
-  }
+  if (ln && store.settings.mode === 'tun' && store.settings.autoConnect) setTimeout(() => connect(ln.id), 2500);
 });

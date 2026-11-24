@@ -100,7 +100,7 @@ function buildSingbox(n, s, all = []) {
   };
   if (s.apiPort) cfg.experimental = { clash_api: { external_controller: `127.0.0.1:${s.apiPort}`, secret: s.apiSecret } }; // live traffic stats
   if (s.shareLan) { // separate listener so local apps never need the LAN password
-    const lan = { type: 'mixed', tag: 'lan-in', listen: '0.0.0.0', listen_port: s.lanPort };
+    const lan = { type: 'mixed', tag: 'lan-in', listen: s.lanListen || '0.0.0.0', listen_port: s.lanPort };
     if (s.lanUser && s.lanPass) lan.users = [{ username: s.lanUser, password: s.lanPass }];
     cfg.inbounds.push(lan);
   }

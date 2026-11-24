@@ -3,22 +3,23 @@ if (!window.api) { document.body.textContent = 'Preload failed: window.api is mi
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const tpl = (s, o) => s.replace(/\{(\w+)\}/g, (_, k) => o[k]);
-let S = { nodes: [], subs: [], settings: { lang: 'fa', mode: 'tun' }, status: { state: 'idle' }, logs: [], lan: [], today: { up: 0, down: 0 }, total: { up: 0, down: 0 } };
+let S = { brand: { name: 'Simorgh', nameFa: 'سیمرغ' }, nodes: [], subs: [], settings: { lang: 'fa', mode: 'tun' }, status: { state: 'idle' }, logs: [], lan: [], today: { up: 0, down: 0 }, total: { up: 0, down: 0 }, page: 'home' };
 let pings = {}, view = { q: '', sort: 'default' }, live = { up: 0, down: 0, sUp: 0, sDown: 0 }, hist = { up: [], down: [] };
-let credId = null, credConnect = false, editId = null, mv = {}, addTab = 'link', lastDet = { total: 0 };
+let credId = null, credConnect = false, editId = null, mv = {}, addTab = 'link', lastDet = { total: 0 }, setTab = 'general';
 const SYS = ['openvpn', 'ikev2', 'l2tp', 'sstp', 'pptp'];
-const t = k => (I18N[S.settings.lang] || I18N.fa)[k] || k;
-const sel = () => S.nodes.find(n => n.id === S.settings.last) || S.nodes[0];
-const isLive = () => ['connecting', 'connected'].includes(S.status.state);
-const effMode = () => { const n = sel(); return n && SYS.includes(n.type) ? 'tun' : S.settings.mode; };   // protocols without a local proxy are always full tunnel
 const CH = ['vless', 'vmess', 'trojan', 'ssh', 'shadowsocks', 'socks', 'http', 'hysteria', 'hysteria2', 'tuic', 'anytls'];
+const t = k => (k === 'appName' ? (S.settings.lang === 'fa' ? S.brand.nameFa : S.brand.name) : (I18N[S.settings.lang] || I18N.fa)[k] || k);
+const sel = () => S.nodes.find(n => n.id === S.settings.last) || S.nodes[0];
+const effMode = () => { const n = sel(); return n && SYS.includes(n.type) ? 'tun' : S.settings.mode; };   // protocols without a local proxy are always full tunnel
+const isLive = () => ['connecting', 'connected'].includes(S.status.state) && S.status.mode !== 'proxy';
+const kind = type => (['wireguard', 'openvpn'].includes(type) ? 'k-vpn' : type === 'relay' ? 'k-chain' : SYS.includes(type) ? 'k-sys' : 'k-proxy');
 
 function fmt(n) { n = Math.max(0, n || 0); const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return (i ? n.toFixed(n < 10 ? 2 : 1) : Math.round(n)) + ' ' + u[i]; }
 const both = o => `↓ ${fmt(o.down)}   ↑ ${fmt(o.up)}`;
 function toast(msg) { const e = $('#toast'); e.textContent = msg; e.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => e.hidden = true, 3000); }
 function errText(m) {
   m = String(m || '');
-  const map = { OVPN_NEEDS_KEYPASS: 'ovpnNeedsKeyPass', OVPN_KEYPASS: 'ovpnKeyPass', OVPN_DRIVER: 'ovpnDriver', OPENVPN_MISSING: 'ovpnMissing', CORE_MISSING: 'coreMissing', CLOSED: 'ksNote', RELAY_INVALID: 'RELAY_INVALID', OVPN_NEEDS_AUTH: 'ovpnNeedsAuth', PORT_BUSY: 'portBusy' };
+  const map = { OVPN_NEEDS_KEYPASS: 'ovpnNeedsKeyPass', OVPN_KEYPASS: 'ovpnKeyPass', OVPN_DRIVER: 'ovpnDriver', OPENVPN_MISSING: 'ovpnMissing', CORE_MISSING: 'coreMissing', CLOSED: 'ksNote', RELAY_INVALID: 'RELAY_INVALID', OVPN_NEEDS_AUTH: 'ovpnNeedsAuth', PORT_BUSY: 'portBusy', OVPN_RESET: 'ovpnReset', OVPN_REFUSED: 'ovpnRefused', OVPN_RESOLVE: 'ovpnResolve', NO_SERVER: 'noServer' };
   if (map[m]) return t(map[m]);
   if (/^CONFIG:/.test(m)) return `${t('configErr')}\n${m.slice(7)}`;
   if (/^OVPN_INSTALL_FAILED:/.test(m)) return tpl(t('ovpnInstallFail'), { c: m.slice(20) });
@@ -64,12 +65,26 @@ setInterval(() => {
   } else e.textContent = '';
 }, 1000);
 
-// ---------- main render ----------
+// ---------- navigation ----------
+function go(p) {
+  S.page = p; document.body.dataset.page = p;
+  document.querySelectorAll('.page').forEach(x => x.hidden = x.id !== 'pg' + p[0].toUpperCase() + p.slice(1));
+  document.querySelectorAll('.nav[data-go]').forEach(b => b.classList.toggle('on', b.dataset.go === p));
+  if (p === 'settings') { api.lan().then(l => { S.lan = l; fillSettings(); }); api.ovpnInfo().then(v => { $('#ovpnPath').value = v || t('notFound'); }); showSetTab(setTab); }
+  $('.stage').scrollTop = 0; render();
+}
+document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
+
+// ---------- render ----------
 const rank = p => (p == null || p === -2 ? 1e9 : p < 0 ? 1e9 + 1 : p);
 function visible() {
   let a = S.nodes.filter(n => !view.q || `${n.name} ${n.server} ${n.type}`.toLowerCase().includes(view.q));
   if (view.sort === 'ping') a = [...a].sort((x, y) => rank(pings[x.id]) - rank(pings[y.id]));
-  return a;
+  return [...a].sort((x, y) => (y.fav ? 1 : 0) - (x.fav ? 1 : 0));   // favourites first (stable)
+}
+function pingView(id) {
+  const p = pings[id];
+  return { cls: p == null || p === -2 ? '' : p < 0 ? 'bad' : p < 300 ? 'ok' : 'slow', txt: p == null ? '' : p === -2 ? '—' : p < 0 ? '×' : p + ' ms' };
 }
 function render() {
   const L = S.settings.lang;
@@ -77,64 +92,83 @@ function render() {
   document.querySelectorAll('[data-i]').forEach(e => e.textContent = t(e.dataset.i));
   document.querySelectorAll('[data-p]').forEach(e => e.placeholder = t(e.dataset.p));
   document.querySelectorAll('[data-title]').forEach(e => { e.title = t(e.dataset.title); e.setAttribute('aria-label', e.title); });
-  document.title = t('appName');
-  $('#lang').textContent = L === 'fa' ? 'English' : 'فارسی';
-  const st = S.status.state, n = sel(), sys = n && SYS.includes(n.type);
-  document.body.dataset.state = st;
-  const em = effMode(), liveN = isLive() && S.nodes.find(x => x.id === S.status.id);
-  document.querySelectorAll('#seg button').forEach(b => { b.classList.toggle('on', b.dataset.mode === em); b.disabled = b.dataset.mode === 'proxy' && !!sys; });
-  $('#modeHint').textContent = t(sys ? 'hintSysForced' : em === 'tun' ? 'hintTun' : 'hintProxy');
-  $('#who').textContent = liveN ? liveN.name : n ? n.name : t('pickServer');
-  $('#stateText').textContent = st === 'connected' && S.status.mode === 'proxy' ? t('proxyActive') : st === 'idle' && em === 'proxy' ? t('proxyOff') : t(st);
+  document.title = t('appName'); $('#bname').textContent = t('appName');
+  $('#lang').textContent = L === 'fa' ? 'EN' : 'فا';
+  $('#navCount').textContent = S.nodes.length || '';
+  const st = S.status.state, n = sel(), sys = n && SYS.includes(n.type), em = effMode(), liveN = isLive() && S.nodes.find(x => x.id === S.status.id);
+  document.body.dataset.state = st; document.body.dataset.mode = em; document.body.dataset.armed = String(em === 'proxy' && !!S.status.armed);
+
+  // hero
+  document.querySelectorAll('#modes .mode').forEach(b => { b.classList.toggle('on', b.dataset.mode === em); b.disabled = b.dataset.mode === 'proxy' && !!sys; });
+  const running = st === 'connected' && S.status.mode === 'proxy';
+  $('#stateText').textContent = em === 'proxy' ? (running ? t('proxyActive') : st === 'connecting' ? t('connecting') : st === 'error' ? t('error') : S.status.armed ? t('proxyReady') : t('proxyOff')) : t(st);
   const nt = $('#stateNote'); nt.hidden = !S.status.note; nt.textContent = S.status.note ? t(S.status.note) : '';
+  $('#whoName').textContent = liveN ? liveN.name : n ? n.name : t('pickServer');
+  $('#modeHint').textContent = t(sys ? 'hintSysForced' : em === 'tun' ? 'hintTun' : 'hintProxy');
   $('#main').hidden = em === 'proxy';
-  $('#main').textContent = isLive() ? t('disconnect') : t('connect');
-  $('#main').disabled = !n && !isLive();
+  $('#main').textContent = isLive() ? t('disconnect') : t('connect'); $('#main').disabled = !n && !isLive();
+  $('#orb').setAttribute('aria-label', t(isLive() ? 'disconnect' : 'connect')); $('#orb').disabled = em === 'proxy';
   $('#proxyBox').hidden = em !== 'proxy';
   $('#swProxy').checked = !!S.settings.proxyOn; $('#swSys').checked = !!S.settings.systemProxy;
   const pa = $('#proxyAddr'); pa.textContent = '';
   if (em === 'proxy') {
-    const running = st === 'connected' && S.status.mode === 'proxy', port = running ? S.status.port : S.settings.port;
-    const addrs = [`127.0.0.1:${port}`]; if (running && S.status.lanPort) S.lan.forEach(ip => addrs.push(`${ip}:${S.status.lanPort}`));
+    const addrs = [`127.0.0.1:${S.status.gwPort || S.settings.port}`];
+    if (S.status.gwLan) S.lan.forEach(ip => addrs.push(`${ip}:${S.status.gwLan}`));
     addrs.forEach((a, i) => {
       const b = document.createElement('button'), l = document.createElement('small'), v = document.createElement('b');
-      b.type = 'button'; b.dataset.copy = a; l.textContent = i ? t('lanChip') : 'HTTP / SOCKS5'; v.textContent = a; b.append(l, v); pa.appendChild(b);
+      b.type = 'button'; b.dataset.copy = a; b.title = t('copy'); l.textContent = i ? t('lanChip') : 'HTTP / SOCKS5'; v.textContent = a; b.append(l, v); pa.appendChild(b);
     });
   }
-  $('#logBtn').hidden = st !== 'error';
+  const ip = S.lan[0], lanPort = em === 'proxy' ? S.status.gwLan : st === 'connected' ? S.status.lanPort : 0;
+  const chip = $('#lanChip'); chip.hidden = !(lanPort && ip && !sys && em === 'tun'); chip.textContent = `${t('lanChip')}  ${ip}:${lanPort}`;
+  const kc = $('#ksChip'); kc.hidden = !(st === 'connected' && S.status.ks && em === 'tun'); kc.textContent = t('ksOn');
   $('#msg').textContent = st === 'error' ? errText(S.status.message) : '';
   $('#restoreNow').hidden = !(st === 'error' && S.status.ks);
+  $('#logBtn').hidden = st !== 'error';
   $('#ovpnHelp').hidden = !(st === 'error' && S.status.message === 'OPENVPN_MISSING');
-  const chip = $('#lanChip'), ip = S.lan[0];
-  chip.hidden = !(st === 'connected' && S.status.lanPort && ip && !sys && S.status.mode === 'tun'); chip.textContent = `${t('lanChip')}  ${ip}:${S.status.lanPort}`;
+  $('#errActions').hidden = $('#restoreNow').hidden && $('#logBtn').hidden && $('#ovpnHelp').hidden;
   const note = $('#dashNote'); note.hidden = !(st === 'connected' && sys); note.textContent = t('noStats');
+
+  // quick switch
+  const q = $('#quick'); q.textContent = '';
+  const qn = visible().slice(0, 12);
+  if (!qn.length) { const p = document.createElement('span'); p.className = 'qempty'; p.textContent = t('emptyBody'); q.appendChild(p); }
+  for (const x of qn) {
+    const b = document.createElement('button'), s = document.createElement('span'), sm = document.createElement('small'), pv = pingView(x.id);
+    b.type = 'button'; b.dataset.id = x.id; b.className = 'qchip' + (n && n.id === x.id ? ' sel' : '') + (S.status.id === x.id && st === 'connected' ? ' live' : '');
+    s.textContent = x.name; sm.textContent = pv.txt; b.append(s, sm); q.appendChild(b);
+  }
+
+  // servers page
   const vis = visible();
   $('#count').textContent = view.q ? `(${vis.length}/${S.nodes.length})` : S.nodes.length ? `(${S.nodes.length})` : '';
-  $('#subsBtn').hidden = !S.subs.length;
-  $('#sortBtn').classList.toggle('on', view.sort === 'ping');
+  $('#subsBtn').hidden = !S.subs.length; $('#sortBtn').classList.toggle('on', view.sort === 'ping');
   $('#nodes').innerHTML = vis.map(x => {
-    const p = pings[x.id], cur = n && n.id === x.id;
-    const cls = p == null || p === -2 ? '' : p < 0 ? 'bad' : p < 300 ? 'ok' : 'slow';
-    const txt = p == null ? '' : p === -2 ? '—' : p < 0 ? '×' : p + ' ms';
-    return `<li data-id="${esc(x.id)}" class="${cur ? 'sel' : ''}${isLive() && S.status.id === x.id ? ' live' : ''}"><span class="tag">${esc(x.type)}</span>` +
-      `<div class="nm"><b>${esc(x.name)}</b><small dir="ltr">${esc(x.server)}${x.port ? ':' + esc(x.port) : ''}</small></div><span class="ms ${cls}">${txt}</span>` +
-      `<div class="acts"><button data-act="share" title="${esc(t('share'))}" aria-label="${esc(t('share'))}"><svg class="ic"><use href="#i-share"/></svg></button>` +
+    const pv = pingView(x.id), cur = n && n.id === x.id, lv = st === 'connected' && S.status.id === x.id;
+    return `<li class="node${cur ? ' sel' : ''}${lv ? ' live' : ''}" data-id="${esc(x.id)}">` +
+      `<div class="nTop"><span class="tag ${kind(x.type)}">${esc(x.type)}</span>${lv ? '<i class="liveDot"></i>' : ''}<span class="grow"></span><span class="ms ${pv.cls}">${pv.txt}</span></div>` +
+      `<div class="nm"><b>${esc(x.name)}</b><small dir="ltr">${esc(x.server)}${x.port ? ':' + esc(x.port) : ''}</small></div>` +
+      `<div class="acts"><button class="fav${x.fav ? ' on' : ''}" data-act="fav" title="${esc(t('favorite'))}" aria-label="${esc(t('favorite'))}"><svg class="ic"><use href="#i-star"/></svg></button><span class="sp-grow"></span>` +
+      `<button data-act="share" title="${esc(t('share'))}" aria-label="${esc(t('share'))}"><svg class="ic"><use href="#i-share"/></svg></button>` +
       `<button data-act="edit" title="${esc(t('edit'))}" aria-label="${esc(t('edit'))}"><svg class="ic"><use href="#i-edit"/></svg></button>` +
       `<button class="del" data-act="del" title="${esc(t('remove'))}" aria-label="${esc(t('remove'))}"><svg class="ic"><use href="#i-trash"/></svg></button></div></li>`;
   }).join('');
-  $('#empty').hidden = S.nodes.length > 0;
+  $('#empty').hidden = S.nodes.length > 0; $('#nodes').hidden = !S.nodes.length; $('.serversHint').hidden = !S.nodes.length;
   renderLive();
   if ($('#dlgAdd').open && addTab === 'manual') renderManual();
-  if ($('#dlgSet').open) fillSettings(true);
+  if (S.page === 'settings') fillSettings(true);
 }
 async function refresh() { S = { ...S, ...(await api.state()) }; render(); }
 const setting = async o => { S.settings = await api.settings(o); render(); };
 
 // ---------- main controls ----------
 $('#lang').onclick = () => setting({ lang: S.settings.lang === 'fa' ? 'en' : 'fa' });
-$('#seg').onclick = e => { const b = e.target.closest('button'); if (b && !b.disabled && b.dataset.mode !== S.settings.mode) setting({ mode: b.dataset.mode }); };
-$('#main').onclick = () => { if (isLive()) return api.disconnect(); const n = sel(); if (n) api.connect(n.id); };
+$('#modes').onclick = e => { const b = e.target.closest('.mode'); if (b && !b.disabled && b.dataset.mode !== S.settings.mode) setting({ mode: b.dataset.mode }); };
+const mainAction = () => { if (effMode() === 'proxy') return; if (isLive()) return api.disconnect(); const n = sel(); if (n) api.connect(n.id); };
+$('#main').onclick = mainAction; $('#orb').onclick = mainAction;
+$('#who').onclick = () => go('servers');
 $('#restoreNow').onclick = () => api.restore();
+$('#logBtn').onclick = () => { setTab = 'logs'; go('settings'); };
 $('#getOvpn').onclick = () => api.openLink('https://openvpn.net/community-downloads/');
 async function pickOvpn() {
   const p = await api.pickOpenvpn(); if (!p) return;
@@ -142,26 +176,24 @@ async function pickOvpn() {
   $('#ovpnPath').value = p; toast(t('saved')); render();
 }
 $('#pickOvpn').onclick = pickOvpn; $('#ovpnPick').onclick = pickOvpn;
+$('#swProxy').onchange = e => setting({ proxyOn: e.target.checked });
+$('#swSys').onchange = e => setting({ systemProxy: e.target.checked });
+$('#proxyAddr').onclick = async e => { const b = e.target.closest('[data-copy]'); if (b) { await api.copy(b.dataset.copy); toast(t('copied')); } };
+$('#quick').onclick = e => { const b = e.target.closest('.qchip'); if (b) setting({ last: b.dataset.id }); };
+$('#quick').ondblclick = e => { const b = e.target.closest('.qchip'); if (b) setting({ last: b.dataset.id }).then(() => api.connect(b.dataset.id)); };
+
 $('#nodes').onclick = async e => {
   const li = e.target.closest('li'); if (!li) return;
   const id = li.dataset.id, n = S.nodes.find(x => x.id === id), act = e.target.closest('[data-act]');
   if (act) {
+    if (act.dataset.act === 'fav') { await api.fav(id); return refresh(); }
     if (act.dataset.act === 'share') return openShare(id);
     if (act.dataset.act === 'edit') return openAdd(n);
     if (act.dataset.act === 'del') { if (!confirm(tpl(t('confirmDel'), { name: n.name }))) return; await api.remove(id); return refresh(); }
   }
-  pick(id);
+  setting({ last: id });   // proxy mode: takes effect immediately (the core starts on the next request)
 };
-async function pick(id) {
-  const n = S.nodes.find(x => x.id === id); if (!n) return;
-  await setting({ last: id });
-  if (S.settings.mode === 'proxy' && !SYS.includes(n.type) && S.settings.proxyOn && !(isLive() && S.status.id === id)) api.connect(id);   // proxy mode: picking a server switches the running proxy
-}
 $('#nodes').ondblclick = e => { const li = e.target.closest('li'); if (li && !e.target.closest('[data-act]')) setting({ last: li.dataset.id }).then(() => api.connect(li.dataset.id)); };
-$('#swProxy').onchange = e => setting({ proxyOn: e.target.checked });
-$('#swSys').onchange = e => setting({ systemProxy: e.target.checked });
-$('#proxyAddr').onclick = async e => { const b = e.target.closest('[data-copy]'); if (b) { await api.copy(b.dataset.copy); toast(t('copied')); } };
-$('#logBtn').onclick = async () => { S.lan = await api.lan(); fillSettings(); showSetTab('logs'); $('#dlgSet').showModal(); };
 $('#pingAll').onclick = () => S.nodes.forEach(async n => { pings[n.id] = await api.ping(n.id); render(); });
 $('#q').oninput = e => { view.q = e.target.value.trim().toLowerCase(); render(); };
 $('#sortBtn').onclick = () => { view.sort = view.sort === 'ping' ? 'default' : 'ping'; render(); };
@@ -181,18 +213,21 @@ function nodeToForm(n) {
   if (n.type === 'http') v.tls = n.security === 'tls';
   if (n.type === 'wireguard') v.address = (n.address || []).join(', ');
   if (n.type === 'relay') v.hops = [...(n.chain || [])];
-  delete v.id; delete v.sub; return v;
+  delete v.id; delete v.sub; delete v.fav; return v;
 }
-function openAdd(n) {
+function openAdd(n, tab) {
   editId = n ? n.id : null;
   $('#addHead').textContent = t(n ? 'editTitle' : 'addTitle');
   $('#addTabs').hidden = !!n; $('#mProto').disabled = !!n;
   if (n) { mv = nodeToForm(n); $('#mProto').value = n.type; showTab('manual'); }
-  else { $('#addText').value = ''; runDetect(); showTab('link'); }
+  else { $('#addText').value = ''; runDetect(); if (tab === 'manual') { if (!mv.type) setProto('vless'); showTab('manual'); } else showTab('link'); }
   $('#dlgAdd').showModal();
 }
 $('#dlgAdd').addEventListener('close', () => { editId = null; $('#addTabs').hidden = false; $('#mProto').disabled = false; });
-$('#add').onclick = () => openAdd(); $('#addBig').onclick = () => openAdd();
+$('#add').onclick = () => openAdd();
+$('#obManual').onclick = () => openAdd(null, 'manual');
+$('#obFile').onclick = async () => { const r = await api.file(); if (r.added || r.dup || r.invalid) { report(r); refresh(); } };
+$('#obPaste').onclick = async () => { const txt = await api.clipboardRead(); if (txt && txt.trim()) { report(await api.smart(txt)); refresh(); } else openAdd(); };
 
 let detTimer;
 async function runDetect() {
@@ -267,7 +302,7 @@ const SCHEMA = {
   trojan: [F.name, F.server, F.port, F.pass, ...TR],
   shadowsocks: [F.name, F.server, F.port, { k: 'method', l: L('روش رمزنگاری', 'Cipher'), t: 'select', o: SS_M }, F.pass,
     { k: 'plugin', l: 'Plugin', t: 'select', o: ['', 'obfs-local', 'v2ray-plugin'], re: 1 },
-    { k: 'pluginOpts', l: L('تنظیمات پلاگین (فایل پلاگین باید کنار sing-box باشد)', 'Plugin options (the plugin binary must sit next to sing-box)'), t: 'text', ph: 'obfs=http;obfs-host=example.com', if: v => !!v.plugin }],
+    { k: 'pluginOpts', l: L('تنظیمات پلاگین', 'Plugin options'), t: 'text', ph: 'obfs=http;obfs-host=example.com', if: v => !!v.plugin }],
   socks: [F.name, F.server, F.port, F.userO, F.passO],
   http: [F.name, F.server, F.port, F.userO, F.passO, { k: 'tls', l: L('HTTPS (با TLS)', 'HTTPS (TLS)'), t: 'check', re: 1 }, { ...F.sni, if: v => !!v.tls }, { ...F.insecure, if: v => !!v.tls }],
   hysteria2: [F.name, F.server, F.port, F.pass, { k: 'obfsPassword', l: L('رمز Obfs (salamander، اختیاری)', 'Obfs password (salamander, optional)'), t: 'password' }, F.sni, F.alpn, F.ports, F.up, F.down, F.insecure],
@@ -350,7 +385,7 @@ async function openShare(id) {
 }
 $('#shText').onclick = e => e.target.select();
 
-// ---------- settings ----------
+// ---------- settings page ----------
 function renderLan() {
   $('#shareBox').hidden = !S.settings.shareLan;
   $('#lanList').textContent = S.lan.length ? S.lan.map(ip => `${ip}:${S.settings.lanPort}`).join('\n') : t('lanOff');
@@ -360,7 +395,7 @@ function renderSubs() {
   if (!S.subs.length) { const p = document.createElement('p'); p.className = 'hint left'; p.textContent = t('noSubs'); box.appendChild(p); return; }
   for (const s of S.subs) {
     const row = document.createElement('div'), nm = document.createElement('div'), b = document.createElement('b'), sm = document.createElement('small');
-    row.className = 'sub-item'; nm.className = 'nm'; b.textContent = s.name;
+    row.className = 'sub-item'; nm.className = 'nm grow'; b.textContent = s.name;
     const bits = [tpl(t('subNodes'), { n: s.count || 0 })];
     if (s.info && s.info.total) bits.push(tpl(t('subUsed'), { used: fmt(s.info.up + s.info.down), total: fmt(s.info.total) }));
     if (s.info && s.info.expire) bits.push(tpl(t('subExp'), { d: new Date(s.info.expire * 1000).toLocaleDateString(S.settings.lang === 'fa' ? 'fa-IR' : 'en-GB') }));
@@ -381,14 +416,14 @@ function fillSettings(keepFocus) {
   renderLan(); renderSubs();
 }
 function showSetTab(x) {
+  setTab = x;
   document.querySelectorAll('#setTabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === x));
   document.querySelectorAll('[data-pane]').forEach(p => p.hidden = p.dataset.pane !== x);
   if (x === 'logs') { const b = $('#logBox'); b.textContent = S.logs.join('\n'); b.scrollTop = b.scrollHeight; }
 }
 $('#setTabs').onclick = e => { const b = e.target.closest('button'); if (b) showSetTab(b.dataset.tab); };
-$('#openSettings').onclick = async () => { S.lan = await api.lan(); $('#ovpnPath').value = (await api.ovpnInfo()) || t('notFound'); fillSettings(); showSetTab('general'); $('#dlgSet').showModal(); };
 document.querySelectorAll('[data-s]').forEach(el => el.addEventListener('change', async () => {
-  const kind = el.dataset.k, v = kind === 'bool' ? el.checked : kind === 'int' ? parseInt(el.value, 10) : el.value;
+  const kd = el.dataset.k, v = kd === 'bool' ? el.checked : kd === 'int' ? parseInt(el.value, 10) : el.value;
   await setting({ [el.dataset.s]: v }); fillSettings();
 }));
 $('#subUpdAll').onclick = async () => { toast(t('updating')); const r = await api.subUpdate(); toast(r.ok ? t('subUpdated') : t(r.err || 'subFail')); refresh(); };
@@ -412,7 +447,7 @@ api.on('stats', s => {
 });
 api.on('log', l => {
   S.logs.push(l); if (S.logs.length > 300) S.logs.shift();
-  if ($('#dlgSet').open && !$('[data-pane=logs]').hidden) { const b = $('#logBox'); b.textContent = S.logs.join('\n'); b.scrollTop = b.scrollHeight; }
+  if (S.page === 'settings' && setTab === 'logs') { const b = $('#logBox'); b.textContent = S.logs.join('\n'); b.scrollTop = b.scrollHeight; }
 });
 api.on('refresh', refresh);
-refresh();
+refresh().then(() => go('home'));

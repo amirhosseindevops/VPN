@@ -1,13 +1,14 @@
 {
-  "name": "parvaz",
-  "version": "2.1.0",
-  "description": "Parvaz - multi-protocol VPN/proxy client for Windows",
+  "name": "simorgh",
+  "version": "2.3.0",
+  "description": "Simorgh - multi-protocol VPN/proxy client for Windows",
   "main": "src/main.js",
-  "author": "Parvaz",
+  "author": "Simorgh",
   "scripts": {
     "start": "electron .",
     "cores": "powershell -ExecutionPolicy Bypass -File scripts/fetch-cores.ps1",
-    "dist": "electron-builder --win nsis portable --publish never"
+    "dist": "electron-builder --win nsis portable --publish never",
+    "test": "node tests/sim.js"
   },
   "dependencies": {
     "qrcode": "^1.5.4"
@@ -17,8 +18,8 @@
     "electron-builder": "^24.13.3"
   },
   "build": {
-    "appId": "app.parvaz.client",
-    "productName": "Parvaz",
+    "appId": "app.simorgh.client",
+    "productName": "Simorgh",
     "files": ["src/**/*", "assets/**/*", "package.json"],
     "extraResources": [{ "from": "cores", "to": "cores" }],
     "win": {
