@@ -1,4 +1,4 @@
-@font-face{font-family:Vazirmatn;src:local('Vazirmatn'),url('../../assets/Vazirmatn.woff2')}
+@font-face{font-family:Vazirmatn;font-weight:100 900;font-display:swap;src:local('Vazirmatn'),url('../../assets/Vazirmatn.woff2') format('woff2'),url('../../assets/Vazirmatn.ttf') format('truetype')}
 :root{
   --bg:#090c15;--card:#121a30;--card2:#19223d;--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.15);
   --text:#f3efe6;--mute:#9aa2ba;--faint:#667089;
@@ -267,3 +267,25 @@ dialog h3{margin:0;font-size:18px}
 .chips:empty{display:none}
 .nav em{top:1px;inset-inline-end:5px}
 .serversHint{margin:-6px 0 14px}
+
+.banner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;max-width:1240px;margin:0 auto 16px;padding:10px 14px;border:1px solid rgba(247,178,74,.45);background:linear-gradient(90deg,rgba(247,178,74,.13),rgba(247,178,74,.04));border-radius:16px;animation:fadeUp .25s ease}
+.banner .ic{color:var(--gold2)}
+.ipRow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;min-height:30px}
+#ipRes{font-weight:650;color:var(--gold1)}
+#ipRes.err{color:var(--warn);font-weight:400;font-size:12.5px}
+.toast{display:flex;align-items:center;gap:14px}
+.toast .link{font-weight:700}
+.diag{margin:6px 0 0;padding:10px 12px;border:1px solid rgba(255,111,125,.35);background:rgba(255,111,125,.07);border-radius:14px;color:var(--text);font-size:12.5px;line-height:1.7;text-align:start;white-space:pre-line;width:100%;-webkit-user-select:text;user-select:text}
+.diag b{color:var(--bad)}
+.diag small{display:block;color:var(--mute);direction:ltr;text-align:left;margin-top:4px;word-break:break-all}
+.page{animation:fadeUp .28s ease}
+@keyframes fadeUp{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.ms.testing{color:var(--gold2);animation:pulse 1s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.35}}
+.acts .test:hover{color:var(--gold2)}
+body[data-state=connected] .orb .r2{animation:breathe 3.2s ease-in-out infinite}
+body[data-armed=true][data-state=idle] .orb .r2{border-color:rgba(75,227,181,.25);animation:breathe 3.6s ease-in-out infinite}
+@keyframes breathe{50%{transform:scale(1.06);opacity:.5}}
+@media (prefers-reduced-motion:reduce){.page,.banner,.orb .r2,.ms.testing{animation:none!important}}
+
+.msg:not(:empty){padding:10px 12px;border:1px solid rgba(255,111,125,.35);background:rgba(255,111,125,.07);border-radius:14px;color:var(--text);text-align:start;width:100%;line-height:1.7;font-size:12.5px}

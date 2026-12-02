@@ -1,6 +1,6 @@
 {
   "name": "simorgh",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Simorgh - multi-protocol VPN/proxy client for Windows",
   "main": "src/main.js",
   "author": "Simorgh",

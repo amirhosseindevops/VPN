@@ -45,6 +45,7 @@
   </nav>
 
   <div class="stage">
+    <div class="banner" id="banner" role="status" hidden><svg class="ic"><use href="#i-clip"/></svg><span id="bannerText"></span><span class="grow"></span><button id="bannerAdd" class="solid small" data-i="add"></button><button id="bannerNo" class="ghost small" data-i="dismiss"></button></div>
     <!-- ================= HOME ================= -->
     <section class="page home" id="pgHome">
       <div class="col-hero">
@@ -63,6 +64,7 @@
           <div class="timer" id="timer" dir="ltr"></div>
           <button id="who" class="who" type="button"><span id="whoName"></span><svg class="ic chev"><use href="#i-chev"/></svg></button>
           <div class="chips"><div class="chip" id="ksChip" hidden></div><div class="chip" id="lanChip" dir="ltr" hidden></div></div>
+          <div class="ipRow" id="ipRow" hidden><button id="ipBtn" class="ghost small"><svg class="ic"><use href="#i-zap"/></svg><span data-i="checkIp"></span></button><span id="ipRes" dir="ltr"></span></div>
           <p class="hint" id="modeHint"></p>
           <div class="proxybox" id="proxyBox" hidden>
             <div class="addrs" id="proxyAddr" dir="ltr"></div>
@@ -190,7 +192,7 @@
     </section>
   </div>
 </div>
-<div id="toast" class="toast" hidden></div>
+<div id="toast" class="toast" hidden><span id="toastText"></span><button id="toastAct" class="link" hidden></button></div>
 
 <dialog id="dlgAdd">
   <h3 id="addHead"></h3>

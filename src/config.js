@@ -43,7 +43,7 @@ const hop = n => (n.ports ? { server_ports: [String(n.ports).replace('-', ':')] 
 function outbound(n) {
   const b = { tag: 'proxy', server: n.server, server_port: n.port };
   switch (n.type) {
-    case 'vless': return { ...b, type: 'vless', uuid: n.uuid, flow: n.flow || undefined, packet_encoding: 'xudp', tls: tlsOf(n), transport: transportOf(n) };
+    case 'vless': return { ...b, type: 'vless', uuid: n.uuid, flow: (!n.net || n.net === 'tcp') ? (n.flow || undefined) : undefined, packet_encoding: 'xudp', tls: tlsOf(n), transport: transportOf(n) };
     case 'vmess': return { ...b, type: 'vmess', uuid: n.uuid, security: n.scy || 'auto', alter_id: n.aid || 0, tls: tlsOf(n), transport: transportOf(n) };
     case 'trojan': return { ...b, type: 'trojan', password: n.password, tls: tlsOf(n) || { enabled: true, server_name: n.sni || n.server }, transport: transportOf(n) };
     case 'ssh': return { ...b, type: 'ssh', user: n.user, password: n.password || undefined, private_key: n.privateKey || undefined };

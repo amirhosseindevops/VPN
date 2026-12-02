@@ -185,6 +185,71 @@ function run(exe, args, okRe, failRe, ms, env, onLine) {
     });
   });
 }
+
+// ---------- connectivity checks, diagnosis, real-delay test ----------
+const ANSI = /\x1b\[[0-9;]*m/g, sleep = ms => new Promise(r => setTimeout(r, ms));
+const CHECK_URLS = process.env.PV_CHECK_URL ? [process.env.PV_CHECK_URL] : ['http://www.gstatic.com/generate_204', 'http://cp.cloudflare.com/generate_204'];
+function httpGet(url, { proxyPort = 0, timeout = 8000 } = {}) {
+  return new Promise(res => {
+    const u = new URL(url), t0 = Date.now();
+    const o = proxyPort
+      ? { host: '127.0.0.1', port: proxyPort, method: 'GET', path: url, headers: { Host: u.host, Connection: 'close', 'User-Agent': brand.name }, timeout }
+      : { host: u.hostname, port: u.port || 80, method: 'GET', path: u.pathname + u.search, headers: { Connection: 'close', 'User-Agent': brand.name }, timeout, agent: false };
+    const req = http.request(o, r => { let b = ''; r.on('data', d => { if (b.length < 4096) b += d; }); r.on('end', () => res({ ok: r.statusCode >= 200 && r.statusCode < 400, status: r.statusCode, ms: Date.now() - t0, body: b })); });
+    req.on('timeout', () => { req.destroy(); res({ ok: false, err: 'timeout' }); });
+    req.on('error', e => res({ ok: false, err: e.code || e.message }));
+    req.end();
+  });
+}
+async function checkVia(proxyPort) { let last; for (const u of CHECK_URLS) { last = await httpGet(u, { proxyPort }); if (last.ok) return last; } return last; }
+const recentErrors = () => logs.slice(-30).filter(l => /ERROR|WARN|FATAL|reality|refused|timeout/i.test(l)).slice(-3);
+function diagnose(lines) {
+  const s = lines.join(' ').toLowerCase();
+  if (/reality|public key|short id/.test(s)) return 'reality';
+  if (/refused/.test(s)) return 'refused';
+  if (/x509|certificate|tls:/.test(s)) return 'tls';
+  if (/auth|invalid user|unauthorized|forbidden|bad password|wrong password/.test(s)) return 'auth';
+  if (/timeout|timed out|deadline/.test(s)) return 'timeout';
+  if (/unreachable|no route|no such host/.test(s)) return 'unreachable';
+  return 'unknown';
+}
+function noTraffic(h) {   // "the core is running but nothing passes": build a message the UI can explain
+  const errs = recentErrors(); let code = diagnose(errs);
+  if (code === 'unknown' && h && h.err === 'timeout') code = 'timeout';
+  return new Error('NO_TRAFFIC:' + code + ':' + String(errs.slice(-1)[0] || (h && (h.err || h.status)) || '').replace(ANSI, '').slice(0, 220));
+}
+let testActive = 0; const testWait = [];
+function withSlot(fn) {   // at most 3 temporary cores at the same time
+  return new Promise((res, rej) => {
+    const go = () => { testActive++; fn().then(res, rej).finally(() => { testActive--; const nx = testWait.shift(); if (nx) nx(); }); };
+    testActive < 3 ? go() : testWait.push(go);
+  });
+}
+async function realTest(n) {   // starts a throw-away core for this server and sends a real HTTP request through it
+  if (!fs.existsSync(singbox)) return { ms: await tcpPing(n.server, n.port), err: 'CORE_MISSING' };
+  let port; try { port = await freePort(41000 + Math.floor(Math.random() * 20000), '127.0.0.1'); } catch { return { ms: -1, err: 'PORT_BUSY' }; }
+  const file = path.join(data, `test-${port}.json`);
+  try { fs.writeFileSync(file, JSON.stringify(buildSingbox(n, { ...store.settings, port, lanPort: 0, shareLan: false, mode: 'proxy', apiPort: 0 }, store.nodes))); }
+  catch (e) { return { ms: -1, err: 'CONFIG', detail: e.message }; }
+  const p = spawn(singbox, ['run', '-c', file], { windowsHide: true, cwd: coreDir, env: { ...process.env, PATH: coreDir + ';' + (process.env.PATH || '') } });
+  const out = [], feed = d => String(d).split(/\r?\n/).forEach(l => { l = l.replace(ANSI, '').trim(); if (l) { out.push(l); if (out.length > 40) out.shift(); } });
+  p.stdout.on('data', feed); p.stderr.on('data', feed);
+  const kill = () => { try { execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], opt); } catch { try { p.kill(); } catch { /* */ } } rm(file); };
+  try {
+    const started = await new Promise(res => {
+      let done = false; const fin = v => { if (!done) { done = true; clearTimeout(tm); res(v); } }, tm = setTimeout(() => fin('timeout'), 9000);
+      const look = d => { if (/sing-box started/i.test(String(d))) fin('ok'); else if (/FATAL/.test(String(d))) fin('fatal'); };
+      p.stdout.on('data', look); p.stderr.on('data', look); p.on('exit', () => fin('exit')); p.on('error', () => fin('exit'));
+    });
+    if (started !== 'ok') return { ms: -1, err: 'CONFIG', detail: out.slice(-2).join(' | ') };
+    const r = await checkVia(port);
+    if (r && r.ok) return { ms: r.ms };
+    await sleep(150);
+    let code = diagnose(out.filter(l => /ERROR|WARN/.test(l)).slice(-4)); if (code === 'unknown' && r && r.err === 'timeout') code = 'timeout';
+    return { ms: -1, err: code, detail: out.filter(l => /ERROR|WARN/.test(l)).slice(-1)[0] || String((r && (r.err || r.status)) || '') };
+  } finally { kill(); }
+}
+
 function killProc() {
   const p = proc; proc = null;
   if (p) { try { execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], opt); } catch { /* gone */ } }
@@ -207,14 +272,41 @@ const ovpnVersion = exe => new Promise(res => execFile(exe, ['--version'], { win
   const m = String(so || '').match(/OpenVPN (\d+)\.(\d+)/); res(m ? [+m[1], +m[2]] : null);
 }));
 // The OpenVPN installer (with its Wintun/TAP drivers) ships inside the app and is installed silently the first time it is needed.
+const MSI_HOSTS = ['https://swupdate.openvpn.org/community/releases/', 'https://build.openvpn.net/downloads/releases/'];
+async function fetchMs(url, method, ms) { const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms); try { return await eNet.fetch(url, { method, signal: ac.signal }); } finally { clearTimeout(t); } }
+async function downloadOpenVpnMsi(dest) {   // fallback when the installer was not bundled at build time
+  for (const base of MSI_HOSTS) {
+    let names = [];
+    try { const r = await fetchMs(base, 'GET', 15000); if (r.ok) names = [...(await r.text()).matchAll(/OpenVPN-(\d+)\.(\d+)\.(\d+)-I(\d+)-amd64\.msi/g)].map(m => ({ n: m[0], v: [+m[1], +m[2], +m[3], +m[4]] })); } catch { /* probe below */ }
+    names.sort((x, y) => { for (let i = 0; i < 4; i++) if (x.v[i] !== y.v[i]) return y.v[i] - x.v[i]; return 0; });
+    const pick = names.find(x => x.v[1] === 6) || names[0], list = pick ? [pick.n] : [];
+    if (!list.length) for (let p = 30; p >= 5; p--) for (const r of [1, 2, 3, 4, 5]) list.push(`OpenVPN-2.6.${p}-I${String(r).padStart(3, '0')}-amd64.msi`);
+    let neterr = 0;
+    for (const nm of list) {
+      try {
+        const h = await fetchMs(base + nm, 'HEAD', 8000); neterr = 0; if (!h.ok) continue;
+        const r = await fetchMs(base + nm, 'GET', 240000); if (!r.ok) continue;
+        const buf = Buffer.from(await r.arrayBuffer()); if (buf.length < 1e6) continue;
+        fs.writeFileSync(dest, buf); return true;
+      } catch { if (++neterr >= 2) break; }   // host unreachable: stop probing it
+    }
+  }
+  return false;
+}
 async function ensureOpenVPN() {
   let exe = findOpenVPN(); if (exe) return exe;
-  const msi = path.join(coreDir, 'openvpn.msi');
-  if (!fs.existsSync(msi)) throw new Error('OPENVPN_MISSING');
-  log('Installing the bundled OpenVPN components (one time)…');
-  setStatus('connecting', { id: status.id, note: 'ovpnInstalling' });
-  await new Promise((res, rej) => execFile('msiexec', ['/i', msi, '/qn', '/norestart'], { windowsHide: true, timeout: 600000 },
-    e => ((e && ![0, 1641, 3010].includes(e.code)) ? rej(new Error('OVPN_INSTALL_FAILED:' + e.code)) : res())));
+  let msi = path.join(coreDir, 'openvpn.msi');
+  if (!fs.existsSync(msi)) {
+    msi = path.join(data, 'openvpn.msi');
+    if (!fs.existsSync(msi)) {
+      log('The OpenVPN installer was not bundled; downloading it from the official site…'); setStatus('connecting', { id: status.id, note: 'ovpnDownloading' });
+      if (!(await downloadOpenVpnMsi(msi))) throw new Error('OPENVPN_MISSING');
+    }
+  }
+  const logf = path.join(data, 'openvpn-install.log');
+  log('Installing the OpenVPN components (one time)…'); setStatus('connecting', { id: status.id, note: 'ovpnInstalling' });
+  await new Promise((res, rej) => execFile('msiexec', ['/i', msi, '/qn', '/norestart', '/L*v', logf], { windowsHide: true, timeout: 600000 },
+    e => ((e && ![0, 1641, 3010].includes(e.code)) ? (log('OpenVPN install log: ' + logf), rej(new Error('OVPN_INSTALL_FAILED:' + e.code))) : res())));
   exe = findOpenVPN(); if (!exe) throw new Error('OPENVPN_MISSING');
   setStatus('connecting', { id: status.id });
   return exe;
@@ -321,11 +413,27 @@ async function connect(id, opts = {}) {
       const lanPort = s.shareLan ? await freePort(s.lanPort, '0.0.0.0', [port]) : 0;
       const apiPort = await freePort(20000 + Math.floor(Math.random() * 30000), '127.0.0.1', [port, lanPort]);
       const apiSecret = crypto.randomBytes(16).toString('hex'), cfgFile = path.join(data, 'config.json');
-      fs.writeFileSync(cfgFile, JSON.stringify(buildSingbox(n, { ...s, port, lanPort, mode: tun ? 'tun' : 'proxy', apiPort, apiSecret }, store.nodes), null, 1));
-      await new Promise((res, rej) => execFile(singbox, ['check', '-c', cfgFile], { windowsHide: true, timeout: 20000, cwd: coreDir },
-        (e, so, se) => (e ? rej(new Error('CONFIG: ' + String(se || so || e.message).replace(/\x1b\[[0-9;]*m/g, '').trim().split(/\r?\n/).slice(-2).join(' | '))) : res())));
-      await run(singbox, ['run', '-c', cfgFile], /sing-box started/i, /FATAL/, 25000, { ...process.env, PATH: coreDir + ';' + (process.env.PATH || '') });  // coreDir on PATH: shadowsocks plugins live there
-      if (s.killSwitch) ksOn(singbox);
+      const order = [s.tunStack, ...['mixed', 'system', 'gvisor'].filter(x => x !== s.tunStack)];
+      let ok = false, lastErr = null, used = s.tunStack;
+      for (let i = 0; i < order.length && !ok; i++) {
+        const stack = order[i];
+        setStatus('connecting', { id, note: i ? 'stepStack' : 'stepCore' });
+        fs.writeFileSync(cfgFile, JSON.stringify(buildSingbox(n, { ...s, tunStack: stack, port, lanPort, mode: 'tun', apiPort, apiSecret }, store.nodes), null, 1));
+        if (i === 0) await new Promise((res, rej) => execFile(singbox, ['check', '-c', cfgFile], { windowsHide: true, timeout: 20000, cwd: coreDir },
+          (e, so, se) => (e ? rej(new Error('CONFIG: ' + String(se || so || e.message).replace(ANSI, '').trim().split(/\r?\n/).slice(-2).join(' | '))) : res())));
+        await run(singbox, ['run', '-c', cfgFile], /sing-box started/i, /FATAL/, 25000, { ...process.env, PATH: coreDir + ';' + (process.env.PATH || '') });  // coreDir on PATH: shadowsocks plugins live there
+        setStatus('connecting', { id, note: 'stepTest' });
+        const h = await checkVia(port);                          // 1) does the server answer through the proxy?
+        if (!h.ok) { await sleep(300); throw noTraffic(h); }     //    no: another TUN stack will not help (short wait so the core's error line is in the log)
+        setStatus('connecting', { id, note: 'stepTun' });
+        const d = await checkVia(0);                             // 2) does system traffic pass through the tunnel adapter?
+        if (d.ok) { ok = true; used = stack; break; }
+        lastErr = new Error('NO_TRAFFIC:tun:' + (d.err || d.status || ''));
+        killProc(); await sleep(1200);                           //    no: remove the adapter and try the next stack
+      }
+      if (!ok) throw lastErr;
+      if (used !== s.tunStack) { log('TUN stack switched to ' + used); s.tunStack = used; save(); }
+      if (s.killSwitch) ksOn(singbox);                           // only after the tunnel is proven to work: a broken server can never lock the user out
       if (s.shareLan) lanOn(lanPort);
       retry = 0; setStatus('connected', { id, since: Date.now(), port, lanPort, mode: 'tun' });
       startStats(apiPort, apiSecret);
@@ -388,8 +496,16 @@ async function startProxyCore() {
     core = { id: n.id, key, ports: { main, lan } };
     setStatus('connected', { id: n.id, since: Date.now(), mode: 'proxy' });
     startStats(apiPort, apiSecret);
+    healthLater(main, n.id);
     return core.ports;
   } catch (e) { killProc(); core = null; setStatus('error', { id: n.id, message: e.message, mode: 'proxy' }); throw e; }
+}
+async function healthLater(port, id) {   // traffic is forwarded immediately; this only tells the UI if the server does not really work
+  await sleep(500);
+  if (!core || core.id !== id) return;
+  const h = await checkVia(port);
+  if (!core || core.id !== id) return;
+  if (!h.ok) { await sleep(300); if (core && core.id === id) setStatus('error', { id, message: noTraffic(h).message, mode: 'proxy' }); }
 }
 function stopCore() { stopStats(); core = null; killProc(); gwIdle(); }
 function idleCheck(g) {
@@ -443,7 +559,7 @@ function addNodes(list, subId) {
   }
   save(); return { added: ids.length, dup, ids };
 }
-const NOPING = ['wireguard', 'openvpn', 'hysteria', 'hysteria2', 'tuic', 'relay', 'ikev2', 'l2tp', 'sstp', 'pptp'];   // UDP/system based: a TCP ping would be misleading
+
 const looksOvpn = t => /^\s*remote\s+\S+/im.test(t) && /(^\s*client\s*$|^\s*dev\s|<ca>|^\s*proto\s)/im.test(t);
 const isWg = t => /\[Interface\][\s\S]*\[Peer\]/i.test(t);
 
@@ -707,12 +823,41 @@ ipcMain.handle('pickOpenvpn', async () => {
 });
 ipcMain.handle('openLink', (_, u) => { if (u === 'https://openvpn.net/community-downloads/') { shell.openExternal(u); return true; } return false; });
 ipcMain.handle('remove', async (_, id) => {
+  const removed = store.nodes.find(x => x.id === id) || null;
   if (status.id === id && status.state !== 'idle') await disconnect();
   store.nodes = store.nodes.filter(n => n.id !== id);
   store.nodes.forEach(r => { if (r.type === 'relay') r.chain = (r.chain || []).filter(x => x !== id); });
   save();
+  return removed;
 });
-ipcMain.handle('ping', (_, id) => { const n = store.nodes.find(x => x.id === id); if (!n) return -1; return NOPING.includes(n.type) ? -2 : tcpPing(n.server, n.port); });
+ipcMain.handle('ping', (_, id) => {   // real delay through the server (a temporary core + one HTTP request); OpenVPN/Windows VPNs cannot be tested this way
+  const n = store.nodes.find(x => x.id === id); if (!n) return { ms: -1 };
+  if (isSys(n)) return { ms: -2 };
+  return withSlot(() => realTest(n));
+});
+ipcMain.handle('undoRemove', (_, n) => {
+  if (!n || typeof n.id !== 'string' || !ALL.includes(n.type) || typeof n.server !== 'string' || store.nodes.some(x => x.id === n.id)) return false;
+  store.nodes.push(n); save(); return true;
+});
+ipcMain.handle('ipcheck', async () => {   // shows the exit IP/country: proves the tunnel/proxy really works
+  const viaGw = gw && store.settings.mode === 'proxy';
+  const r = await httpGet('http://ip-api.com/json/?fields=status,country,countryCode,city,query', { proxyPort: viaGw ? gw.port : 0, timeout: 15000 });
+  if (!r.ok) return { ok: false, err: r.err || r.status };
+  try {
+    const j = JSON.parse(r.body); if (j.status !== 'success') return { ok: false };
+    return { ok: true, ip: j.query, country: j.country, city: j.city, flag: String.fromCodePoint(...[...String(j.countryCode).toUpperCase()].map(c => 0x1F1A5 + c.charCodeAt(0))) };
+  } catch { return { ok: false }; }
+});
+let lastOffer = '';
+function offerClipboard() {   // a proxy link in the clipboard => offer to add it when the window gets focus
+  try {
+    const t = clipboard.readText();
+    if (!t || t === lastOffer || t.length > 200000) return;
+    const d = detect(t); if (!d.total || d.kind === 'sub') return;
+    if (d.kind === 'links') { const have = new Set(store.nodes.map(fingerprint)); if (parseTextEx(t).nodes.every(n => have.has(fingerprint(n)))) { lastOffer = t; return; } }
+    lastOffer = t; send('clipOffer', { kind: d.kind, total: d.total, counts: d.counts });
+  } catch { /* ignore */ }
+}
 ipcMain.handle('connect', async (_, id) => {
   const n = store.nodes.find(x => x.id === id); if (!n) return;
   if (store.settings.mode === 'proxy' && !isSys(n)) {   // proxy mode never "connects": pick the server and let the on-demand proxy serve it
@@ -758,6 +903,7 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', e => e.preventDefault());
   win.webContents.on('before-input-event', (_, i) => { if (i.type === 'keyDown' && i.key === 'F12') win.webContents.toggleDevTools(); });
+  win.on('focus', offerClipboard);
   win.on('close', e => {
     store.window = { ...win.getNormalBounds(), max: win.isMaximized() }; try { save(); } catch { /* */ }
     if (!quitting && store.settings.closeToTray && tray) { e.preventDefault(); win.hide(); }

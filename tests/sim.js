@@ -2,6 +2,7 @@
 // Simulation tests: runs the real main-process code on Linux with a mocked Electron and fake sing-box / OpenVPN / Windows commands.
 // It verifies our process control, on-demand proxy, kill switch calls, error mapping and fallbacks (NOT the real binaries).
 const fs = require('fs'), os = require('os'), path = require('path'), net = require('net'), Module = require('module');
+const http = require('http');
 const TD = fs.mkdtempSync(path.join(os.tmpdir(), 'pvsim-')), BIN = path.join(TD, 'bin'), CORES = path.join(TD, 'cores'), LOG = path.join(TD, 'calls.log');
 fs.mkdirSync(BIN); fs.mkdirSync(CORES); fs.writeFileSync(LOG, '');
 const w = (f, s) => { fs.writeFileSync(f, s, { mode: 0o755 }); };
@@ -18,7 +19,9 @@ let cfg;try{cfg=JSON.parse(fs.readFileSync(cfgPath,'utf8'))}catch(e){console.err
 if(cmd==='check'){ if(!cfg.outbounds||!cfg.inbounds||!cfg.route){console.error('FATAL missing section');process.exit(1)} log('CHECK ok'); process.exit(0) }
 const ob=(cfg.outbounds||[]).find(o=>o.tag==='proxy')||(cfg.endpoints||[])[0]||{};
 log('RUN '+JSON.stringify((cfg.inbounds||[]).map(i=>i.type+'@'+(i.listen||'')+':'+(i.listen_port||'')))+' outbound='+ob.type+(ob.server?'@'+ob.server:''));
-for(const i of cfg.inbounds.filter(i=>i.type==='mixed'))net.createServer(s=>{s.once('data',()=>s.end('HTTP/1.1 200 OK\\r\\nContent-Length: 8\\r\\nConnection: close\\r\\n\\r\\nvia-core'))}).listen(i.listen_port,i.listen);
+const tun=(cfg.inbounds||[]).find(i=>i.type==='tun');if(tun&&process.env.PV_TUNFILE){fs.writeFileSync(process.env.PV_TUNFILE,tun.stack||'');log('STACK '+tun.stack)}
+const bad=ob.server==='bad.example';
+for(const i of cfg.inbounds.filter(i=>i.type==='mixed'))net.createServer(s=>{s.on('error',()=>{});s.once('data',()=>{if(bad){console.log('ERROR [1] outbound/vless[proxy]: REALITY: processed invalid connection');s.end('HTTP/1.1 502 Bad Gateway\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n')}else s.end('HTTP/1.1 200 OK\\r\\nContent-Length: 8\\r\\nConnection: close\\r\\n\\r\\nvia-core')})}).listen(i.listen_port,i.listen);
 const api=cfg.experimental&&cfg.experimental.clash_api;
 if(api){const [h,p]=api.external_controller.split(':');http.createServer((q,r)=>{if(q.headers.authorization!=='Bearer '+api.secret){r.statusCode=401;return r.end()}if(q.url==='/traffic'){const t=setInterval(()=>r.write('{"up":100,"down":200}\\n'),200);q.on('close',()=>clearInterval(t));return}r.end('{}')}).listen(+p,h)}
 setTimeout(()=>console.log('INFO sing-box started (0.1s)'),120);
@@ -38,6 +41,10 @@ if(/SIM:driver/.test(cfg)&&drv==='wintun'){out('There are no TAP-Windows, Wintun
 if(/SIM:authfail/.test(cfg)){setTimeout(()=>out('AUTH_FAILED\\n'),100);setInterval(()=>{},1000);return}
 setTimeout(()=>out('Initialization Sequence Completed\\n'),200);setInterval(()=>{},1000);
 `);
+const TUNFILE = path.join(TD, 'tunstack'); let allowedStacks = ['mixed', 'system', 'gvisor'];
+const CHECK_PORT = 38000 + Math.floor(Math.random() * 1500);
+const checkSrv = http.createServer((q, r) => { const st = fs.existsSync(TUNFILE) ? fs.readFileSync(TUNFILE, 'utf8').trim() : ''; r.statusCode = allowedStacks.includes(st) ? 204 : 503; r.end(); }).listen(CHECK_PORT, '127.0.0.1');
+process.env.PV_CHECK_URL = `http://127.0.0.1:${CHECK_PORT}/generate_204`; process.env.PV_TUNFILE = TUNFILE;
 process.env.PATH = BIN + ':' + process.env.PATH; process.env.PV_LOG = LOG; process.env.PV_CORE_DIR = CORES; process.env.PV_IDLE_TICK = '100';
 // ---- mocked electron ----
 const H = {}, orig = Module._load;
@@ -149,5 +156,32 @@ const uuid = '11111111-2222-3333-4444-555555555555';
   const X = H.state(null).nodes.find(x => x.name === 'X'); X.net = 'xhttp'; await H.connect(null, X.id);
   ok(/^UNSUPPORTED:xhttp/.test(st().message || ''), 'unsupported transport (xhttp) => clear error');
 
-  console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED'); fs.rmSync(TD, { recursive: true, force: true }); process.exit(fails ? 1 : 0);
+  console.log('\n[9] TUN stack fallback + kill switch only after success');
+  await H.settings(null, { mode: 'tun' }); S.tunStack = 'mixed'; allowedStacks = ['system']; fs.writeFileSync(LOG, '');
+  await H.connect(null, A.id);
+  ok(st().state === 'connected' && S.tunStack === 'system' && /STACK mixed[\s\S]*STACK system/.test(log()), 'tunnel adapter did not pass traffic with "mixed" => retried with "system" and remembered it');
+  ok(/blockoutbound/.test(log()), 'kill switch enabled after the tunnel was proven to work'); await H.disconnect(null); allowedStacks = ['mixed', 'system', 'gvisor'];
+
+  console.log('\n[10] server that does not really work (connects but no traffic)');
+  await H.manual(null, { type: 'vless', name: 'Bad', server: 'bad.example', port: 443, uuid, security: 'reality', pbk: 'x', sni: 'a.example' });
+  const BAD = H.state(null).nodes.find(n => n.name === 'Bad'); fs.writeFileSync(LOG, ''); S.tunStack = 'mixed';
+  await H.connect(null, BAD.id);
+  ok(st().state === 'error' && /^NO_TRAFFIC:reality/.test(st().message), 'detected "no traffic" and diagnosed it: ' + st().message.slice(0, 60));
+  ok(!/blockoutbound/.test(log()) && /TASKKILL/.test(log()), 'kill switch NOT enabled and the core was stopped (the user is never locked out)');
+
+  console.log('\n[11] real-delay test per server');
+  const pg = await H.ping(null, A.id), pb = await H.ping(null, BAD.id), po = await H.ping(null, OV.id);
+  ok(pg.ms >= 0 && !pg.err, 'good server => real delay ' + pg.ms + ' ms'); ok(pb.ms === -1 && pb.err === 'reality', 'bad server => failure with reason "' + pb.err + '"'); ok(po.ms === -2, 'OpenVPN is not testable this way');
+  const many = await Promise.all(nodes.slice(0, 5).map(n => H.ping(null, n.id))); ok(many.every(r => r && typeof r.ms === 'number'), '5 tests at once finish (queue of 3)');
+
+  console.log('\n[12] proxy mode + bad server => UI gets a diagnosis');
+  await H.settings(null, { mode: 'proxy' }); await H.settings(null, { last: BAD.id }); await sleep(200);
+  await ask(S.port); await sleep(1300);
+  ok(st().state === 'error' && /^NO_TRAFFIC:/.test(st().message), 'on-demand proxy reports NO_TRAFFIC in the background: ' + (st().message || '').slice(0, 40));
+
+  console.log('\n[13] undo delete');
+  const removed = await H.remove(null, A.id); ok(removed && removed.id === A.id && !H.state(null).nodes.some(n => n.id === A.id), 'server removed');
+  ok(await H.undoRemove(null, removed) && H.state(null).nodes.some(n => n.id === A.id), 'undo brings it back');
+
+  console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED'); checkSrv.close(); fs.rmSync(TD, { recursive: true, force: true }); process.exit(fails ? 1 : 0);
 })().catch(e => { console.error('CRASH', e); process.exit(2); });

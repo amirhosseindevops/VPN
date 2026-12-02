@@ -5,6 +5,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const tpl = (s, o) => s.replace(/\{(\w+)\}/g, (_, k) => o[k]);
 let S = { brand: { name: 'Simorgh', nameFa: 'سیمرغ' }, nodes: [], subs: [], settings: { lang: 'fa', mode: 'tun' }, status: { state: 'idle' }, logs: [], lan: [], today: { up: 0, down: 0 }, total: { up: 0, down: 0 }, page: 'home' };
 let pings = {}, view = { q: '', sort: 'default' }, live = { up: 0, down: 0, sUp: 0, sDown: 0 }, hist = { up: [], down: [] };
+let pingErr = {}, testing = new Set(), lastRemoved = null, offerText = '';
 let credId = null, credConnect = false, editId = null, mv = {}, addTab = 'link', lastDet = { total: 0 }, setTab = 'general';
 const SYS = ['openvpn', 'ikev2', 'l2tp', 'sstp', 'pptp'];
 const CH = ['vless', 'vmess', 'trojan', 'ssh', 'shadowsocks', 'socks', 'http', 'hysteria', 'hysteria2', 'tuic', 'anytls'];
@@ -16,11 +17,16 @@ const kind = type => (['wireguard', 'openvpn'].includes(type) ? 'k-vpn' : type =
 
 function fmt(n) { n = Math.max(0, n || 0); const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return (i ? n.toFixed(n < 10 ? 2 : 1) : Math.round(n)) + ' ' + u[i]; }
 const both = o => `↓ ${fmt(o.down)}   ↑ ${fmt(o.up)}`;
-function toast(msg) { const e = $('#toast'); e.textContent = msg; e.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => e.hidden = true, 3000); }
+function toast(msg, act) {
+  const e = $('#toast'), b = $('#toastAct'); $('#toastText').textContent = msg; e.hidden = false;
+  b.hidden = !act; if (act) { b.textContent = act.label; b.onclick = () => { e.hidden = true; act.fn(); }; }
+  clearTimeout(toast.h); toast.h = setTimeout(() => e.hidden = true, act ? 7000 : 3000);
+}
 function errText(m) {
   m = String(m || '');
   const map = { OVPN_NEEDS_KEYPASS: 'ovpnNeedsKeyPass', OVPN_KEYPASS: 'ovpnKeyPass', OVPN_DRIVER: 'ovpnDriver', OPENVPN_MISSING: 'ovpnMissing', CORE_MISSING: 'coreMissing', CLOSED: 'ksNote', RELAY_INVALID: 'RELAY_INVALID', OVPN_NEEDS_AUTH: 'ovpnNeedsAuth', PORT_BUSY: 'portBusy', OVPN_RESET: 'ovpnReset', OVPN_REFUSED: 'ovpnRefused', OVPN_RESOLVE: 'ovpnResolve', NO_SERVER: 'noServer' };
   if (map[m]) return t(map[m]);
+  if (/^NO_TRAFFIC:/.test(m)) { const [, code, ...rest] = m.split(':'); return `${t('noTrafficHead')}\n${t('nt_' + code)}${rest.join(':') ? '\n» ' + rest.join(':') : ''}`; }
   if (/^CONFIG:/.test(m)) return `${t('configErr')}\n${m.slice(7)}`;
   if (/^OVPN_INSTALL_FAILED:/.test(m)) return tpl(t('ovpnInstallFail'), { c: m.slice(20) });
   if (/^UNSUPPORTED:/.test(m)) return `${t('unsupported')} (${m.slice(12)})`;
@@ -84,7 +90,13 @@ function visible() {
 }
 function pingView(id) {
   const p = pings[id];
-  return { cls: p == null || p === -2 ? '' : p < 0 ? 'bad' : p < 300 ? 'ok' : 'slow', txt: p == null ? '' : p === -2 ? '—' : p < 0 ? '×' : p + ' ms' };
+  if (testing.has(id)) return { cls: 'testing', txt: '…', tip: '' };
+  return { cls: p == null || p === -2 ? '' : p < 0 ? 'bad' : p < 300 ? 'ok' : 'slow', txt: p == null ? '' : p === -2 ? '—' : p < 0 ? '×' : p + ' ms',
+    tip: p < 0 && p !== -2 && pingErr[id] ? `${t('nt_' + pingErr[id].err) || ''}${pingErr[id].detail ? '\n' + pingErr[id].detail : ''}` : '' };
+}
+async function testNode(id) {
+  testing.add(id); render();
+  const r = await api.ping(id); pings[id] = r && typeof r === 'object' ? r.ms : r; pingErr[id] = r && r.err ? r : null; testing.delete(id); render();
 }
 function render() {
   const L = S.settings.lang;
@@ -123,6 +135,7 @@ function render() {
   const chip = $('#lanChip'); chip.hidden = !(lanPort && ip && !sys && em === 'tun'); chip.textContent = `${t('lanChip')}  ${ip}:${lanPort}`;
   const kc = $('#ksChip'); kc.hidden = !(st === 'connected' && S.status.ks && em === 'tun'); kc.textContent = t('ksOn');
   $('#msg').textContent = st === 'error' ? errText(S.status.message) : '';
+  $('#ipRow').hidden = !((em === 'tun' && st === 'connected') || (em === 'proxy' && (st === 'connected' || S.status.armed)));
   $('#restoreNow').hidden = !(st === 'error' && S.status.ks);
   $('#logBtn').hidden = st !== 'error';
   $('#ovpnHelp').hidden = !(st === 'error' && S.status.message === 'OPENVPN_MISSING');
@@ -146,9 +159,10 @@ function render() {
   $('#nodes').innerHTML = vis.map(x => {
     const pv = pingView(x.id), cur = n && n.id === x.id, lv = st === 'connected' && S.status.id === x.id;
     return `<li class="node${cur ? ' sel' : ''}${lv ? ' live' : ''}" data-id="${esc(x.id)}">` +
-      `<div class="nTop"><span class="tag ${kind(x.type)}">${esc(x.type)}</span>${lv ? '<i class="liveDot"></i>' : ''}<span class="grow"></span><span class="ms ${pv.cls}">${pv.txt}</span></div>` +
+      `<div class="nTop"><span class="tag ${kind(x.type)}">${esc(x.type)}</span>${lv ? '<i class="liveDot"></i>' : ''}<span class="grow"></span><span class="ms ${pv.cls}" title="${esc(pv.tip)}">${pv.txt}</span></div>` +
       `<div class="nm"><b>${esc(x.name)}</b><small dir="ltr">${esc(x.server)}${x.port ? ':' + esc(x.port) : ''}</small></div>` +
       `<div class="acts"><button class="fav${x.fav ? ' on' : ''}" data-act="fav" title="${esc(t('favorite'))}" aria-label="${esc(t('favorite'))}"><svg class="ic"><use href="#i-star"/></svg></button><span class="sp-grow"></span>` +
+      `<button class="test" data-act="test" title="${esc(t('testOne'))}" aria-label="${esc(t('testOne'))}"><svg class="ic"><use href="#i-zap"/></svg></button>` +
       `<button data-act="share" title="${esc(t('share'))}" aria-label="${esc(t('share'))}"><svg class="ic"><use href="#i-share"/></svg></button>` +
       `<button data-act="edit" title="${esc(t('edit'))}" aria-label="${esc(t('edit'))}"><svg class="ic"><use href="#i-edit"/></svg></button>` +
       `<button class="del" data-act="del" title="${esc(t('remove'))}" aria-label="${esc(t('remove'))}"><svg class="ic"><use href="#i-trash"/></svg></button></div></li>`;
@@ -167,6 +181,11 @@ $('#modes').onclick = e => { const b = e.target.closest('.mode'); if (b && !b.di
 const mainAction = () => { if (effMode() === 'proxy') return; if (isLive()) return api.disconnect(); const n = sel(); if (n) api.connect(n.id); };
 $('#main').onclick = mainAction; $('#orb').onclick = mainAction;
 $('#who').onclick = () => go('servers');
+$('#ipBtn').onclick = async () => {
+  const r = $('#ipRes'); r.className = ''; r.textContent = t('checking');
+  const x = await api.ipcheck();
+  if (x && x.ok) r.textContent = `${x.flag} ${x.city ? x.city + ' · ' : ''}${x.country} · ${x.ip}`; else { r.className = 'err'; r.textContent = t('ipFail'); }
+};
 $('#restoreNow').onclick = () => api.restore();
 $('#logBtn').onclick = () => { setTab = 'logs'; go('settings'); };
 $('#getOvpn').onclick = () => api.openLink('https://openvpn.net/community-downloads/');
@@ -187,14 +206,18 @@ $('#nodes').onclick = async e => {
   const id = li.dataset.id, n = S.nodes.find(x => x.id === id), act = e.target.closest('[data-act]');
   if (act) {
     if (act.dataset.act === 'fav') { await api.fav(id); return refresh(); }
+    if (act.dataset.act === 'test') return testNode(id);
     if (act.dataset.act === 'share') return openShare(id);
     if (act.dataset.act === 'edit') return openAdd(n);
-    if (act.dataset.act === 'del') { if (!confirm(tpl(t('confirmDel'), { name: n.name }))) return; await api.remove(id); return refresh(); }
+    if (act.dataset.act === 'del') {
+      lastRemoved = await api.remove(id); await refresh();
+      return toast(tpl(t('removed'), { name: n.name }), { label: t('undo'), fn: async () => { if (lastRemoved) { await api.undoRemove(lastRemoved); lastRemoved = null; refresh(); } } });
+    }
   }
   setting({ last: id });   // proxy mode: takes effect immediately (the core starts on the next request)
 };
 $('#nodes').ondblclick = e => { const li = e.target.closest('li'); if (li && !e.target.closest('[data-act]')) setting({ last: li.dataset.id }).then(() => api.connect(li.dataset.id)); };
-$('#pingAll').onclick = () => S.nodes.forEach(async n => { pings[n.id] = await api.ping(n.id); render(); });
+$('#pingAll').onclick = () => S.nodes.forEach(n => testNode(n.id));
 $('#q').oninput = e => { view.q = e.target.value.trim().toLowerCase(); render(); };
 $('#sortBtn').onclick = () => { view.sort = view.sort === 'ping' ? 'default' : 'ping'; render(); };
 $('#subsBtn').onclick = async () => { toast(t('updating')); const r = await api.subUpdate(); toast(r.ok ? t('subUpdated') : t(r.err || 'subFail')); refresh(); };
@@ -253,6 +276,11 @@ document.addEventListener('paste', async e => {
   if (document.querySelector('dialog[open]') || (e.target.closest && e.target.closest('input,textarea'))) return;
   const txt = e.clipboardData.getData('text'); if (!txt.trim()) return;
   report(await api.smart(txt)); refresh();
+});
+document.addEventListener('keydown', e => {
+  if (document.querySelector('dialog[open]')) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); openAdd(); }
+  else if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); go('servers'); $('#q').focus(); }
 });
 document.addEventListener('dragover', e => e.preventDefault());
 document.addEventListener('drop', async e => {
@@ -450,4 +478,10 @@ api.on('log', l => {
   if (S.page === 'settings' && setTab === 'logs') { const b = $('#logBox'); b.textContent = S.logs.join('\n'); b.scrollTop = b.scrollHeight; }
 });
 api.on('refresh', refresh);
+api.on('clipOffer', o => {
+  const parts = o.kind === 'links' ? Object.entries(o.counts).map(([k, v]) => `${k} ×${v}`).join(' · ') : o.kind === 'wireguard' ? 'WireGuard' : 'OpenVPN';
+  $('#bannerText').textContent = `${t('clipFound')} ${parts}`; $('#banner').hidden = false;
+});
+$('#bannerNo').onclick = () => { $('#banner').hidden = true; };
+$('#bannerAdd').onclick = async () => { $('#banner').hidden = true; const txt = await api.clipboardRead(); report(await api.smart(txt)); refresh(); };
 refresh().then(() => go('home'));

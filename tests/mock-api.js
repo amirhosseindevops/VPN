@@ -23,11 +23,12 @@
     state: () => ok(JSON.parse(JSON.stringify(state))), lan: () => ok(state.lan), detect: t => ok(/vless:|hysteria2:/.test(t) ? { kind: 'links', counts: { vless: 1, hysteria2: 1 }, invalid: 1, total: 2 } : /^https?:/.test(t.trim()) ? { kind: 'sub', counts: {}, invalid: 0, total: 1 } : { kind: 'empty', counts: {}, invalid: 0, total: 0 }),
     smart: t => { calls.push(['smart', t]); return ok({ ok: true, added: 2, dup: 0, invalid: 1, needAuth: [] }); },
     settings: s => { Object.assign(state.settings, s); calls.push(['settings', s]); return ok(state.settings); },
-    ping: id => ok(id === '2' || id === '10' || id === '5' || id === '6' || id === '8' || id === '9' ? -2 : 40 + Number(id) * 37),
+    ping: id => ok(['5', '8'].includes(id) ? { ms: -2 } : id === '4' ? { ms: -1, err: 'reality', detail: 'REALITY: processed invalid connection' } : { ms: 40 + Number(id) * 37 }),
+    ipcheck: () => ok({ ok: true, ip: '65.109.184.60', country: 'Finland', city: 'Helsinki', flag: '🇫🇮' }), undoRemove: () => ok(true),
     fav: id => { const n = state.nodes.find(x => x.id === id); n.fav = !n.fav; return ok(n.fav); },
     ovpnInfo: () => ok('C:\\Program Files\\OpenVPN\\bin\\openvpn.exe'), clipboardRead: () => ok('vless://x'), copy: () => ok(true),
     share: id => ok({ kind: 'link', text: 'vless://11111111-2222-3333-4444-555555555555@de1.example.com:443?type=tcp&security=reality#Frankfurt', qr: null, name: state.nodes.find(x => x.id === id).name }),
-    connect: id => { calls.push(['connect', id]); return ok(); }, disconnect: () => { calls.push(['disconnect']); return ok(); }, remove: () => ok(), manual: f => { calls.push(['manual', f]); return ok({ ok: true, needAuth: [] }); },
+    connect: id => { calls.push(['connect', id]); return ok(); }, disconnect: () => { calls.push(['disconnect']); return ok(); }, remove: id => ok(state.nodes.find(x => x.id === id)), manual: f => { calls.push(['manual', f]); return ok({ ok: true, needAuth: [] }); },
     on: (c, f) => { (H[c] = H[c] || []).push(f); }, pathOf: () => '', resetUsage: () => ok(state), subUpdate: () => ok({ ok: true }), restore: () => ok(), file: () => ok({ added: 0, dup: 0, invalid: 0, needAuth: [] })
   }, { get: (t, k) => t[k] || ((...a) => { calls.push([k, ...a]); return ok(); }) });
 })();
