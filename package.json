@@ -1,9 +1,9 @@
 {
-  "name": "simorgh",
-  "version": "2.4.0",
-  "description": "Simorgh - multi-protocol VPN/proxy client for Windows",
+  "name": "gangvpn",
+  "version": "2.5.0",
+  "description": "GanGVPN - multi-protocol VPN/proxy client for Windows",
   "main": "src/main.js",
-  "author": "Simorgh",
+  "author": "GanGVPN",
   "scripts": {
     "start": "electron .",
     "cores": "powershell -ExecutionPolicy Bypass -File scripts/fetch-cores.ps1",
@@ -18,15 +18,31 @@
     "electron-builder": "^24.13.3"
   },
   "build": {
-    "appId": "app.simorgh.client",
-    "productName": "Simorgh",
-    "files": ["src/**/*", "assets/**/*", "package.json"],
-    "extraResources": [{ "from": "cores", "to": "cores" }],
+    "appId": "app.gangvpn.client",
+    "productName": "GanGVPN",
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "cores",
+        "to": "cores"
+      }
+    ],
     "win": {
-      "target": ["nsis", "portable"],
+      "target": [
+        "nsis",
+        "portable"
+      ],
       "icon": "assets/icon.png",
       "requestedExecutionLevel": "requireAdministrator"
     },
-    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "perMachine": true }
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": true
+    }
   }
 }

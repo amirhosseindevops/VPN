@@ -20,10 +20,10 @@ jobs:
       - name: Build
         run: npx electron-builder --win nsis portable --publish never
       - uses: actions/upload-artifact@v4
-        with: { name: Simorgh, path: dist/*.exe }
+        with: { name: GanGVPN, path: dist/*.exe }
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: Simorgh build ${{ github.run_number }}
+          name: GanGVPN build ${{ github.run_number }}
           files: dist/*.exe
