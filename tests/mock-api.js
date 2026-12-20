@@ -2,7 +2,7 @@
 (() => {
   const H = {}, mk = (id, type, name, server, port, extra = {}) => ({ id, type, name, server, port, ...extra });
   const state = {
-    brand: { name: 'Simorgh', nameFa: 'سیمرغ' },
+    brand: { name: 'GanGVPN', nameFa: 'گنگ وی‌پی‌ان' },
     nodes: [
       mk('1', 'vless', '🇩🇪 Frankfurt Reality', 'de1.example.com', 443, { fav: true }), mk('2', 'hysteria2', '🇳🇱 Amsterdam Hy2', '95.216.10.4', 8443),
       mk('3', 'trojan', '🇫🇮 Helsinki Trojan', 'fi.example.net', 443), mk('4', 'shadowsocks', 'Tokyo SS', '203.0.113.7', 8388),

@@ -3,7 +3,7 @@ if (!window.api) { document.body.textContent = 'Preload failed: window.api is mi
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const tpl = (s, o) => s.replace(/\{(\w+)\}/g, (_, k) => o[k]);
-let S = { brand: { name: 'Simorgh', nameFa: 'سیمرغ' }, nodes: [], subs: [], settings: { lang: 'fa', mode: 'tun' }, status: { state: 'idle' }, logs: [], lan: [], today: { up: 0, down: 0 }, total: { up: 0, down: 0 }, page: 'home' };
+let S = { brand: { name: 'GanGVPN', nameFa: 'گنگ وی‌پی‌ان' }, nodes: [], subs: [], settings: { lang: 'fa', mode: 'tun' }, status: { state: 'idle' }, logs: [], lan: [], today: { up: 0, down: 0 }, total: { up: 0, down: 0 }, page: 'home' };
 let pings = {}, view = { q: '', sort: 'default' }, live = { up: 0, down: 0, sUp: 0, sDown: 0 }, hist = { up: [], down: [] };
 let pingErr = {}, testing = new Set(), lastRemoved = null, offerText = '';
 let credId = null, credConnect = false, editId = null, mv = {}, addTab = 'link', lastDet = { total: 0 }, setTab = 'general';
